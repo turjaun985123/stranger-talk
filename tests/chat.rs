@@ -78,7 +78,7 @@ async fn invalid_report_reason_is_rejected(app: Application) {
     joined.assert_ok();
     let session_id = joined.json()["session_id"].as_str().unwrap().to_owned();
     let token = joined.json()["token"].as_str().unwrap().to_owned();
-    app.post(&format!("/api/chat/sessions/{session_id}/report"))
+    app.post(format!("/api/chat/sessions/{session_id}/report"))
         .json(json!({ "token": token, "reason": "rude" }))
         .await
         .assert_status(422);
