@@ -217,7 +217,7 @@ pub async fn events(Params(id): Params<String>, Query(query): Query<EventsQuery>
         Err(error) => return Err(laravel::abort_with(error.status(), error.message())),
     };
     let guard = DisconnectGuard {
-        store,
+        store: store.into(),
         session_id: id,
         generation,
     };

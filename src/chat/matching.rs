@@ -58,7 +58,7 @@ impl Default for Filters {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JoinRequest {
     pub shown: ShownProfile,
     pub filters: Filters,

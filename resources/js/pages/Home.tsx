@@ -223,7 +223,13 @@ function ShieldIcon() {
                 strokeWidth="1.8"
                 strokeLinejoin="round"
             />
-            <path d="M9 11.6l2.1 2.1L15.4 9.4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+            <path
+                d="M9 11.6l2.1 2.1L15.4 9.4"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+            />
         </svg>
     );
 }
@@ -274,7 +280,9 @@ export default function Home({ appName }: Props) {
     const filterMin = parseAgeText(filterMinText);
     const filterMax = parseAgeText(filterMaxText);
 
-    const profileAgeError = profileAge.valid ? null : `Age must be a whole number between ${MIN_AGE} and ${MAX_AGE}, or left blank.`;
+    const profileAgeError = profileAge.valid
+        ? null
+        : `Age must be a whole number between ${MIN_AGE} and ${MAX_AGE}, or left blank.`;
     let filterError: string | null = null;
     if (!filterMin.valid || filterMin.age === null || !filterMax.valid || filterMax.age === null) {
         filterError = `Both ages must be whole numbers between ${MIN_AGE} and ${MAX_AGE}.`;
@@ -851,7 +859,10 @@ export default function Home({ appName }: Props) {
                                 </h2>
                                 {adultConfirmed ? (
                                     <p className="mt-2 flex items-start gap-2 text-sm leading-relaxed text-fog">
-                                        <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-emerald-400" aria-hidden="true" />
+                                        <span
+                                            className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-emerald-400"
+                                            aria-hidden="true"
+                                        />
                                         <span>
                                             You confirmed you are 18 or older. We remember that only for this browser
                                             session — never on the server.
@@ -892,7 +903,10 @@ export default function Home({ appName }: Props) {
 
                                 <div className="mt-4 grid grid-cols-2 gap-3">
                                     <div>
-                                        <label htmlFor="profile-gender" className="mb-1.5 block text-sm font-medium text-mist">
+                                        <label
+                                            htmlFor="profile-gender"
+                                            className="mb-1.5 block text-sm font-medium text-mist"
+                                        >
                                             Gender
                                         </label>
                                         <select
@@ -903,7 +917,9 @@ export default function Home({ appName }: Props) {
                                             onChange={(event) =>
                                                 setProfile((previous) => ({
                                                     ...previous,
-                                                    gender: isGenderValue(event.target.value) ? event.target.value : null,
+                                                    gender: isGenderValue(event.target.value)
+                                                        ? event.target.value
+                                                        : null,
                                                 }))
                                             }
                                         >
@@ -916,7 +932,10 @@ export default function Home({ appName }: Props) {
                                         </select>
                                     </div>
                                     <div>
-                                        <label htmlFor="profile-age" className="mb-1.5 block text-sm font-medium text-mist">
+                                        <label
+                                            htmlFor="profile-age"
+                                            className="mb-1.5 block text-sm font-medium text-mist"
+                                        >
                                             Age
                                         </label>
                                         <input
@@ -948,7 +967,9 @@ export default function Home({ appName }: Props) {
                                     >
                                         <span>
                                             Show my gender
-                                            <span className="block text-xs text-fog">Strangers see it only while this is on.</span>
+                                            <span className="block text-xs text-fog">
+                                                Strangers see it only while this is on.
+                                            </span>
                                         </span>
                                         <input
                                             id="show-gender"
@@ -958,7 +979,10 @@ export default function Home({ appName }: Props) {
                                             disabled={!adultConfirmed || inChatFlow}
                                             checked={profile.showGender}
                                             onChange={(event) =>
-                                                setProfile((previous) => ({ ...previous, showGender: event.target.checked }))
+                                                setProfile((previous) => ({
+                                                    ...previous,
+                                                    showGender: event.target.checked,
+                                                }))
                                             }
                                         />
                                         <span
@@ -972,7 +996,9 @@ export default function Home({ appName }: Props) {
                                     >
                                         <span>
                                             Show my age
-                                            <span className="block text-xs text-fog">Strangers see it only while this is on.</span>
+                                            <span className="block text-xs text-fog">
+                                                Strangers see it only while this is on.
+                                            </span>
                                         </span>
                                         <input
                                             id="show-age"
@@ -982,7 +1008,10 @@ export default function Home({ appName }: Props) {
                                             disabled={!adultConfirmed || inChatFlow}
                                             checked={profile.showAge}
                                             onChange={(event) =>
-                                                setProfile((previous) => ({ ...previous, showAge: event.target.checked }))
+                                                setProfile((previous) => ({
+                                                    ...previous,
+                                                    showAge: event.target.checked,
+                                                }))
                                             }
                                         />
                                         <span
@@ -1017,7 +1046,10 @@ export default function Home({ appName }: Props) {
                                     Who you meet
                                 </h2>
                                 <div className="mt-4">
-                                    <label htmlFor="filter-gender" className="mb-1.5 block text-sm font-medium text-mist">
+                                    <label
+                                        htmlFor="filter-gender"
+                                        className="mb-1.5 block text-sm font-medium text-mist"
+                                    >
                                         I want to talk to
                                     </label>
                                     <select
@@ -1026,7 +1058,9 @@ export default function Home({ appName }: Props) {
                                         disabled={!adultConfirmed || inChatFlow}
                                         value={filterGender ?? ''}
                                         onChange={(event) => {
-                                            const gender = isGenderValue(event.target.value) ? event.target.value : null;
+                                            const gender = isGenderValue(event.target.value)
+                                                ? event.target.value
+                                                : null;
                                             setFilterGender(gender);
                                             persistFilters(gender, filterMinText, filterMaxText);
                                         }}
@@ -1041,7 +1075,10 @@ export default function Home({ appName }: Props) {
                                 </div>
                                 <div className="mt-3 grid grid-cols-2 gap-3">
                                     <div>
-                                        <label htmlFor="filter-age-min" className="mb-1.5 block text-sm font-medium text-mist">
+                                        <label
+                                            htmlFor="filter-age-min"
+                                            className="mb-1.5 block text-sm font-medium text-mist"
+                                        >
                                             Youngest age
                                         </label>
                                         <input
@@ -1062,7 +1099,10 @@ export default function Home({ appName }: Props) {
                                         />
                                     </div>
                                     <div>
-                                        <label htmlFor="filter-age-max" className="mb-1.5 block text-sm font-medium text-mist">
+                                        <label
+                                            htmlFor="filter-age-max"
+                                            className="mb-1.5 block text-sm font-medium text-mist"
+                                        >
                                             Oldest age
                                         </label>
                                         <input
@@ -1203,18 +1243,27 @@ export default function Home({ appName }: Props) {
                                         Someone out there is awake, too.
                                     </p>
                                     <p className="mt-3 max-w-md text-sm leading-relaxed text-fog">
-                                        Set what strangers may see (or nothing at all), choose who you would like to meet,
-                                        and we will pair you with one anonymous adult. When either of you leaves, it is
-                                        gone — no names, no history.
+                                        Set what strangers may see (or nothing at all), choose who you would like to
+                                        meet, and we will pair you with one anonymous adult. When either of you leaves,
+                                        it is gone — no names, no history.
                                     </p>
                                     <ol className="mt-8 grid w-full max-w-lg gap-3 text-left sm:grid-cols-3">
                                         {[
                                             ['1', 'Confirm 18+', 'One tap, remembered only for this session.'],
-                                            ['2', 'Choose your terms', 'Show a detail, hide it, or filter who you meet.'],
+                                            [
+                                                '2',
+                                                'Choose your terms',
+                                                'Show a detail, hide it, or filter who you meet.',
+                                            ],
                                             ['3', 'Talk, then vanish', 'Next, end, or report whenever you like.'],
                                         ].map(([step, title, text]) => (
-                                            <li key={step} className="rounded-2xl border border-line-soft bg-panel-2/70 p-3.5">
-                                                <span className="font-display text-lg font-semibold text-accent">{step}</span>
+                                            <li
+                                                key={step}
+                                                className="rounded-2xl border border-line-soft bg-panel-2/70 p-3.5"
+                                            >
+                                                <span className="font-display text-lg font-semibold text-accent">
+                                                    {step}
+                                                </span>
                                                 <p className="mt-1 text-sm font-semibold text-mist">{title}</p>
                                                 <p className="mt-1 text-xs leading-relaxed text-fog">{text}</p>
                                             </li>
@@ -1225,7 +1274,10 @@ export default function Home({ appName }: Props) {
 
                             {phase === 'searching' && (
                                 <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
-                                    <div className="relative flex h-28 w-28 items-center justify-center" aria-hidden="true">
+                                    <div
+                                        className="relative flex h-28 w-28 items-center justify-center"
+                                        aria-hidden="true"
+                                    >
                                         <span className="animate-ring-pulse absolute inset-0 rounded-full border-2 border-accent/60" />
                                         <span
                                             className="animate-ring-pulse absolute inset-0 rounded-full border border-accent/40"
@@ -1236,7 +1288,13 @@ export default function Home({ appName }: Props) {
                                             style={{ animationDelay: '1.4s' }}
                                         />
                                         <span className="flex h-14 w-14 items-center justify-center rounded-full bg-accent text-accent-ink shadow-[0_12px_35px_-10px_rgb(242_176_78/0.8)]">
-                                            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                            <svg
+                                                width="26"
+                                                height="26"
+                                                viewBox="0 0 24 24"
+                                                fill="none"
+                                                aria-hidden="true"
+                                            >
                                                 <path
                                                     d="M4 6.5C4 5.1 5.1 4 6.5 4h11C18.9 4 20 5.1 20 6.5v7c0 1.4-1.1 2.5-2.5 2.5H12l-4.5 4v-4h-1C5.1 16 4 14.9 4 13.5v-7Z"
                                                     fill="currentColor"
@@ -1255,7 +1313,12 @@ export default function Home({ appName }: Props) {
                                         We only match when both sides fit each other&rsquo;s filters. This can take a
                                         moment — narrower filters take longer.
                                     </p>
-                                    <button type="button" onClick={cancelSearch} disabled={busy} className="btn-ghost mt-7">
+                                    <button
+                                        type="button"
+                                        onClick={cancelSearch}
+                                        disabled={busy}
+                                        className="btn-ghost mt-7"
+                                    >
                                         {busyAction === 'cancel' ? 'Cancelling…' : 'Cancel search'}
                                     </button>
                                 </div>
@@ -1290,10 +1353,20 @@ export default function Home({ appName }: Props) {
                                         profile and filters.
                                     </p>
                                     <div className="mt-7 flex flex-wrap justify-center gap-3">
-                                        <button type="button" onClick={startSearch} disabled={busy || !inputsValid} className="btn-accent">
+                                        <button
+                                            type="button"
+                                            onClick={startSearch}
+                                            disabled={busy || !inputsValid}
+                                            className="btn-accent"
+                                        >
                                             {busyAction === 'start' ? 'Finding a stranger…' : 'Find a new stranger'}
                                         </button>
-                                        <button type="button" onClick={backToLobby} disabled={busy} className="btn-ghost px-5 py-3">
+                                        <button
+                                            type="button"
+                                            onClick={backToLobby}
+                                            disabled={busy}
+                                            className="btn-ghost px-5 py-3"
+                                        >
                                             Back to lobby
                                         </button>
                                     </div>
@@ -1306,7 +1379,11 @@ export default function Home({ appName }: Props) {
                                         ref={messagesScrollRef}
                                         className="chat-scroll min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-5"
                                     >
-                                        <div aria-live="polite" aria-label="Chat messages" className="flex flex-col gap-2.5">
+                                        <div
+                                            aria-live="polite"
+                                            aria-label="Chat messages"
+                                            className="flex flex-col gap-2.5"
+                                        >
                                             {messages.map((message) =>
                                                 message.from === 'system' ? (
                                                     <p
@@ -1328,7 +1405,9 @@ export default function Home({ appName }: Props) {
                                                             }`}
                                                         >
                                                             <span className="sr-only">
-                                                                {message.from === 'me' ? 'You said: ' : 'Stranger said: '}
+                                                                {message.from === 'me'
+                                                                    ? 'You said: '
+                                                                    : 'Stranger said: '}
                                                             </span>
                                                             {message.body}
                                                         </div>
@@ -1336,7 +1415,10 @@ export default function Home({ appName }: Props) {
                                                 ),
                                             )}
                                             {partnerTyping && (
-                                                <p className="flex items-center gap-2 ps-1 text-sm text-fog" aria-live="polite">
+                                                <p
+                                                    className="flex items-center gap-2 ps-1 text-sm text-fog"
+                                                    aria-live="polite"
+                                                >
                                                     <span className="flex gap-1" aria-hidden="true">
                                                         {[0, 1, 2].map((dot) => (
                                                             <span
@@ -1360,12 +1442,18 @@ export default function Home({ appName }: Props) {
                                                 aria-describedby="report-confirm-text"
                                                 className="animate-pop rounded-2xl border border-danger/50 bg-danger/10 p-4"
                                             >
-                                                <h3 id="report-confirm-heading" className="text-sm font-semibold text-[#ffc9c2]">
+                                                <h3
+                                                    id="report-confirm-heading"
+                                                    className="text-sm font-semibold text-[#ffc9c2]"
+                                                >
                                                     Report this stranger?
                                                 </h3>
-                                                <p id="report-confirm-text" className="mt-1 text-sm leading-relaxed text-fog">
-                                                    Reporting ends this chat immediately. Use it for harassment, threats, or
-                                                    anyone you believe is under 18.
+                                                <p
+                                                    id="report-confirm-text"
+                                                    className="mt-1 text-sm leading-relaxed text-fog"
+                                                >
+                                                    Reporting ends this chat immediately. Use it for harassment,
+                                                    threats, or anyone you believe is under 18.
                                                 </p>
                                                 <div className="mt-3 flex flex-wrap gap-2">
                                                     <button
@@ -1374,7 +1462,9 @@ export default function Home({ appName }: Props) {
                                                         disabled={busy}
                                                         className="btn-danger-ghost border-danger/60 bg-danger/15"
                                                     >
-                                                        {busyAction === 'report' ? 'Reporting…' : 'Yes, report and end chat'}
+                                                        {busyAction === 'report'
+                                                            ? 'Reporting…'
+                                                            : 'Yes, report and end chat'}
                                                     </button>
                                                     <button
                                                         type="button"
@@ -1421,18 +1511,31 @@ export default function Home({ appName }: Props) {
                                                 </div>
                                                 <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fog">
                                                     <span>
-                                                        Enter sends · Shift+Enter for a new line · Links stay plain text and
-                                                        are never clickable.
+                                                        Enter sends · Shift+Enter for a new line · Links stay plain text
+                                                        and are never clickable.
                                                     </span>
-                                                    <span className="ms-auto tabular-nums" aria-label={`${draft.length} of ${MAX_MESSAGE_LENGTH} characters used`}>
+                                                    <span
+                                                        className="ms-auto tabular-nums"
+                                                        aria-label={`${draft.length} of ${MAX_MESSAGE_LENGTH} characters used`}
+                                                    >
                                                         {draft.length}/{MAX_MESSAGE_LENGTH}
                                                     </span>
                                                 </div>
                                                 <div className="mt-3.5 flex flex-wrap gap-2">
-                                                    <button type="button" onClick={nextStranger} disabled={busy} className="btn-ghost">
+                                                    <button
+                                                        type="button"
+                                                        onClick={nextStranger}
+                                                        disabled={busy}
+                                                        className="btn-ghost"
+                                                    >
                                                         {busyAction === 'next' ? 'Finding next…' : 'Next stranger'}
                                                     </button>
-                                                    <button type="button" onClick={endChat} disabled={busy} className="btn-ghost">
+                                                    <button
+                                                        type="button"
+                                                        onClick={endChat}
+                                                        disabled={busy}
+                                                        className="btn-ghost"
+                                                    >
                                                         {busyAction === 'end' ? 'Ending…' : 'End chat'}
                                                     </button>
                                                     <button
@@ -1451,8 +1554,8 @@ export default function Home({ appName }: Props) {
                                                 <ShieldIcon />
                                             </span>
                                             <span>
-                                                Don&rsquo;t share personal info. No photos or files — text only. Leave or
-                                                report anytime; nothing here is saved to an account.
+                                                Don&rsquo;t share personal info. No photos or files — text only. Leave
+                                                or report anytime; nothing here is saved to an account.
                                             </span>
                                         </p>
                                     </div>
@@ -1462,9 +1565,7 @@ export default function Home({ appName }: Props) {
                     </main>
 
                     <footer className="mt-8 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-fog/80">
-                        <p>
-                            {name} — anonymous text chat for adults. No accounts, no names, no chat history.
-                        </p>
+                        <p>{name} — anonymous text chat for adults. No accounts, no names, no chat history.</p>
                         <p className="ms-auto">Your profile and filters live only in this browser.</p>
                     </footer>
                 </div>

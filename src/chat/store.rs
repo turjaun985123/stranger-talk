@@ -115,6 +115,7 @@ impl ChatStore {
         let mut inner = self.lock();
         sweep(&mut inner);
         inner.next_seq += 1;
+        let joined_seq = inner.next_seq;
         let id = uuid::Uuid::new_v4().simple().to_string();
         let token = uuid::Uuid::new_v4().simple().to_string();
         inner.sessions.insert(
@@ -124,7 +125,7 @@ impl ChatStore {
                 state: State::Idle,
                 request: Some(request),
                 excluded: HashSet::new(),
-                joined_seq: inner.next_seq,
+                joined_seq,
                 searching_since: None,
                 last_seen: Instant::now(),
                 connected: false,
