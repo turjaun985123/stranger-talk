@@ -131,9 +131,7 @@ fn join_request(
     start_style: &str,
     shown: ShownProfile,
     shown_interests: &[String],
-    filter_gender: &Option<String>,
-    age_min: u8,
-    age_max: u8,
+    filters: Filters,
 ) -> Result<JoinRequest, ChatError> {
     // The one_of input validation already rejects unknown values; these
     // parses are the typed boundary and fall back to the safest defaults
@@ -143,11 +141,7 @@ fn join_request(
         Mode::parse(mode).unwrap_or(Mode::World),
         StartStyle::parse(start_style).unwrap_or(StartStyle::Filter),
         shown,
-        Filters {
-            gender: parse_gender(filter_gender),
-            age_min,
-            age_max,
-        },
+        filters,
         shown_interests,
     )?)
 }
@@ -173,9 +167,11 @@ pub async fn join(store: Inject<ChatStore>, Valid(input): Valid<JoinInput>) -> l
             &input.start_style,
             shown,
             &input.shown_interests,
-            &input.filter_gender,
-            input.age_min,
-            input.age_max,
+            Filters {
+                gender: parse_gender(&input.filter_gender),
+                age_min: input.age_min,
+                age_max: input.age_max,
+            },
         )
     });
     match request {
@@ -202,9 +198,11 @@ pub async fn search(
             &input.start_style,
             shown,
             &input.shown_interests,
-            &input.filter_gender,
-            input.age_min,
-            input.age_max,
+            Filters {
+                gender: parse_gender(&input.filter_gender),
+                age_min: input.age_min,
+                age_max: input.age_max,
+            },
         )
     });
     match request {

@@ -768,8 +768,6 @@ mod tests {
                     true,
                     Mode::World,
                     StartStyle::Filter,
-                    Mode::World,
-                    StartStyle::Filter,
                     ShownProfile::default(),
                     Filters::default(),
                     std::slice::from_ref(invalid)
