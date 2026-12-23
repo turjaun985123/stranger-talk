@@ -9,13 +9,20 @@ import type { Language, TranslateVars } from '../i18n';
 
 type GenderValue = 'female' | 'male' | 'nonbinary' | 'other';
 type AgeMode = 'exact' | 'range' | 'hidden';
+type AgeDisplay = 'exact' | 'range';
+type Mode = 'world' | 'bangladesh';
+type StartStyle = 'random' | 'filter';
+type Visibility = 'public' | 'private';
+type ProfileDecision = 'undecided' | 'skipped' | 'saved';
 type Theme = 'dark' | 'light';
 type ReportReason = 'spam' | 'harassment' | 'sexual_content' | 'underage_concern' | 'other';
 
 interface Profile {
     gender: GenderValue | null;
-    showGender: boolean;
-    ageMode: AgeMode;
+    /** Public: shown to the partner and filterable. Private: browser-only, never sent. */
+    visibility: Visibility;
+    /** Sub-choice under Public: exact age, or only an age bucket. */
+    ageDisplay: AgeDisplay;
 }
 
 interface Interests {
@@ -26,7 +33,11 @@ interface Interests {
 interface Settings {
     theme: Theme;
     language: Language;
+    /** True once the user picked a language themselves; mode defaults never override it. */
+    languageSet: boolean;
     alerts: boolean;
+    mode: Mode;
+    startStyle: StartStyle;
 }
 
 interface Partner {
@@ -36,9 +47,15 @@ interface Partner {
     common_interests: string[];
 }
 
+interface ModeCounts {
+    online: number;
+    waiting: number;
+}
+
 interface Counts {
     online: number;
     waiting: number;
+    modes?: Record<Mode, ModeCounts>;
 }
 
 type Phase = 'lobby' | 'searching' | 'matched' | 'partner_left';
@@ -57,6 +74,8 @@ interface Session {
 
 interface JoinBody {
     adult_confirmed: boolean;
+    mode: Mode;
+    start_style: StartStyle;
     shown_gender: GenderValue | null;
     shown_age: number | null;
     shown_age_min: number | null;
@@ -111,11 +130,19 @@ const MAX_INTERESTS = 5;
 const RELAX_AFTER_SECONDS = 25;
 const ICEBREAKER_COOLDOWN_SECONDS = 20;
 
-const DEFAULT_SETTINGS: Settings = { theme: 'dark', language: 'en', alerts: true };
-const DEFAULT_PROFILE: Profile = { gender: null, showGender: false, ageMode: 'hidden' };
+const DEFAULT_SETTINGS: Settings = {
+    theme: 'dark',
+    language: 'en',
+    languageSet: false,
+    alerts: true,
+    mode: 'world',
+    startStyle: 'random',
+};
+const DEFAULT_PROFILE: Profile = { gender: null, visibility: 'private', ageDisplay: 'exact' };
 
 const GENDER_VALUES: GenderValue[] = ['female', 'male', 'nonbinary', 'other'];
-const AGE_MODES: AgeMode[] = ['exact', 'range', 'hidden'];
+const AGE_DISPLAYS: AgeDisplay[] = ['exact', 'range'];
+const MODES: Mode[] = ['world', 'bangladesh'];
 const REPORT_REASONS: ReportReason[] = ['spam', 'harassment', 'sexual_content', 'underage_concern', 'other'];
 
 /** Preset tags are stored as plain English words so matching works across UI languages. */
@@ -151,6 +178,18 @@ function isGenderValue(value: unknown): value is GenderValue {
 
 function isAgeMode(value: unknown): value is AgeMode {
     return value === 'exact' || value === 'range' || value === 'hidden';
+}
+
+function isMode(value: unknown): value is Mode {
+    return value === 'world' || value === 'bangladesh';
+}
+
+function isStartStyle(value: unknown): value is StartStyle {
+    return value === 'random' || value === 'filter';
+}
+
+function isVisibility(value: unknown): value is Visibility {
+    return value === 'public' || value === 'private';
 }
 
 function isValidAge(value: unknown): value is number {
@@ -224,8 +263,8 @@ function containsPersonalInfo(body: string): boolean {
 interface StoredProfile {
     gender: GenderValue | null;
     age: number | null;
-    showGender: boolean;
-    ageMode: AgeMode;
+    visibility: Visibility;
+    ageDisplay: AgeDisplay;
 }
 
 function loadStoredProfile(): StoredProfile | null {
@@ -238,8 +277,17 @@ function loadStoredProfile(): StoredProfile | null {
         const gender = record.gender === null || isGenderValue(record.gender) ? record.gender : undefined;
         const age = record.age === null || isValidAge(record.age) ? record.age : undefined;
         if (gender === undefined || age === undefined) return null;
+        // Wave 3 saves { visibility, ageDisplay }. Wave 1 saved
+        // { showGender, showAge }, Wave 2 { showGender, ageMode }.
+        if (isVisibility(record.visibility)) {
+            return {
+                gender,
+                age,
+                visibility: record.visibility,
+                ageDisplay: record.ageDisplay === 'range' ? 'range' : 'exact',
+            };
+        }
         if (typeof record.showGender !== 'boolean') return null;
-        // Wave 1 saved { showAge }; Wave 2 saves ageMode (plus showAge for compat).
         let ageMode: AgeMode;
         if (isAgeMode(record.ageMode)) {
             ageMode = record.ageMode;
@@ -248,7 +296,16 @@ function loadStoredProfile(): StoredProfile | null {
         } else {
             return null;
         }
-        return { gender, age, showGender: record.showGender, ageMode };
+        // Migration never surprises: public only when every saved field
+        // was already shown. A mixed profile (one field shown, one
+        // hidden) becomes private — the safer side — until the user
+        // chooses again in the form.
+        const genderShown = gender !== null && record.showGender;
+        const genderHidden = gender !== null && !record.showGender;
+        const ageShown = age !== null && ageMode !== 'hidden';
+        const ageHidden = age !== null && ageMode === 'hidden';
+        const visibility: Visibility = (genderShown || ageShown) && !genderHidden && !ageHidden ? 'public' : 'private';
+        return { gender, age, visibility, ageDisplay: ageMode === 'range' ? 'range' : 'exact' };
     } catch {
         return null;
     }
@@ -306,11 +363,15 @@ function loadStoredSettings(): Settings {
         const data: unknown = JSON.parse(raw);
         if (typeof data !== 'object' || data === null) return DEFAULT_SETTINGS;
         const record = data as Record<string, unknown>;
+        const hasLanguage = record.language === 'bn' || record.language === 'en';
         return {
             theme: record.theme === 'light' || record.theme === 'dark' ? record.theme : DEFAULT_SETTINGS.theme,
-            language:
-                record.language === 'bn' || record.language === 'en' ? record.language : DEFAULT_SETTINGS.language,
+            language: hasLanguage ? (record.language as Language) : DEFAULT_SETTINGS.language,
+            // A stored language from before Wave 3 was a deliberate pick.
+            languageSet: typeof record.languageSet === 'boolean' ? record.languageSet : hasLanguage,
             alerts: typeof record.alerts === 'boolean' ? record.alerts : DEFAULT_SETTINGS.alerts,
+            mode: isMode(record.mode) ? record.mode : DEFAULT_SETTINGS.mode,
+            startStyle: isStartStyle(record.startStyle) ? record.startStyle : DEFAULT_SETTINGS.startStyle,
         };
     } catch {
         return DEFAULT_SETTINGS;
@@ -481,6 +542,57 @@ function SegmentedControl<T extends string>({ label, value, options, onChange }:
     );
 }
 
+interface RadioCardsProps<T extends string> {
+    /** Radio group name; must be unique on the page. */
+    name: string;
+    legend: string;
+    value: T;
+    options: { value: T; title: string; hint: string }[];
+    disabled?: boolean;
+    onChange: (value: T) => void;
+}
+
+/** Big tappable radio cards with real radio-group semantics. */
+function RadioCards<T extends string>({ name, legend, value, options, disabled, onChange }: RadioCardsProps<T>) {
+    return (
+        <fieldset disabled={disabled}>
+            <legend className="sr-only">{legend}</legend>
+            <div className={`grid gap-2 ${options.length > 1 ? 'sm:grid-cols-2' : ''} ${disabled ? 'opacity-45' : ''}`}>
+                {options.map((option) => {
+                    const selected = value === option.value;
+                    return (
+                        <label
+                            key={option.value}
+                            htmlFor={`${name}-${option.value}`}
+                            className={`cursor-pointer rounded-2xl border p-3.5 transition ${
+                                selected
+                                    ? 'border-accent/70 bg-accent/10'
+                                    : 'border-line bg-panel-2 hover:border-fog/50'
+                            }`}
+                        >
+                            <span className="flex items-center gap-2.5">
+                                <input
+                                    id={`${name}-${option.value}`}
+                                    type="radio"
+                                    name={name}
+                                    value={option.value}
+                                    checked={selected}
+                                    onChange={() => onChange(option.value)}
+                                    className="peer h-4 w-4 shrink-0 accent-[#f2b04e] focus-visible:ring-2 focus-visible:ring-accent/70"
+                                />
+                                <span className="text-sm font-semibold text-heading">{option.title}</span>
+                            </span>
+                            <span className="mt-1.5 block ps-[26px] text-xs leading-relaxed text-fog">
+                                {option.hint}
+                            </span>
+                        </label>
+                    );
+                })}
+            </div>
+        </fieldset>
+    );
+}
+
 /* ------------------------------------------------------------------- page */
 
 export default function Home({ appName }: Props) {
@@ -513,6 +625,10 @@ export default function Home({ appName }: Props) {
     const [busyAction, setBusyAction] = useState<string | null>(null);
     const [confirmingReport, setConfirmingReport] = useState(false);
     const [profileSaved, setProfileSaved] = useState(false);
+    // One-page start flow: form (gender/age + Skip/Save) -> visibility
+    // question after Save -> done (summary, ready to start).
+    const [profileDecision, setProfileDecision] = useState<ProfileDecision>('undecided');
+    const [profileStep, setProfileStep] = useState<'form' | 'visibility' | 'done'>('form');
 
     const phaseRef = useRef<Phase>('lobby');
     const sessionRef = useRef<Session | null>(null);
@@ -566,55 +682,79 @@ export default function Home({ appName }: Props) {
     } else if (filterMin.age > filterMax.age) {
         filterError = t('error.filterOrder');
     }
-    const inputsValid = profileAge.valid && filterError === null;
+    const inputsValid = profileAge.valid && (settings.startStyle === 'random' || filterError === null);
+    const flowReady = profileDecision !== 'undecided' && profileStep === 'done';
+    const modeCounts: ModeCounts | null = counts?.modes?.[settings.mode] ?? counts;
 
     /**
-     * Privacy rule: a hidden profile field is never sent to the server.
-     * shown_gender is only included when set AND shown; age is sent as the
-     * exact value, as a bucket, or not at all, per the age display mode;
-     * interests are only sent while the share toggle is on.
+     * Privacy rule: private or skipped profile data is never sent to the
+     * server. Public sends gender plus exact age or only the age bucket.
+     * Random sends no filters or interests of your own (the server empties
+     * them too); the partner's filters still apply either way.
      */
     const buildJoinBody = useCallback((): JoinBody | null => {
         const age = parseAgeText(profileAgeText);
         const min = parseAgeText(filterMinText);
         const max = parseAgeText(filterMaxText);
-        if (!age.valid || min.age === null || max.age === null || min.age > max.age) {
+        if (!age.valid) {
             return null;
         }
+        const random = settings.startStyle === 'random';
+        if (!random && (min.age === null || max.age === null || min.age > max.age)) {
+            return null;
+        }
+        const isPublic = profileDecision === 'saved' && profile.visibility === 'public';
         let shownAge: number | null = null;
         let shownAgeMin: number | null = null;
         let shownAgeMax: number | null = null;
-        if (age.age !== null && profile.ageMode === 'exact') {
+        if (isPublic && age.age !== null && profile.ageDisplay === 'exact') {
             shownAge = age.age;
-        } else if (age.age !== null && profile.ageMode === 'range') {
+        } else if (isPublic && age.age !== null && profile.ageDisplay === 'range') {
             [shownAgeMin, shownAgeMax] = ageBucket(age.age);
         }
         return {
             adult_confirmed: true,
-            shown_gender: profile.gender !== null && profile.showGender ? profile.gender : null,
+            mode: settings.mode,
+            start_style: settings.startStyle,
+            shown_gender: isPublic ? profile.gender : null,
             shown_age: shownAge,
             shown_age_min: shownAgeMin,
             shown_age_max: shownAgeMax,
-            shown_interests: interests.share ? interests.tags : [],
-            filter_gender: filterGender,
-            age_min: min.age,
-            age_max: max.age,
+            shown_interests: !random && interests.share ? interests.tags : [],
+            filter_gender: random ? null : filterGender,
+            age_min: random ? MIN_AGE : (min.age as number),
+            age_max: random ? MAX_AGE : (max.age as number),
         };
-    }, [profile, profileAgeText, filterGender, filterMinText, filterMaxText, interests]);
+    }, [
+        profile,
+        profileAgeText,
+        profileDecision,
+        settings.mode,
+        settings.startStyle,
+        filterGender,
+        filterMinText,
+        filterMaxText,
+        interests,
+    ]);
 
     const joinBodyRef = useRef<JoinBody | null>(null);
     useEffect(() => {
         joinBodyRef.current = buildJoinBody();
     }, [buildJoinBody]);
 
-    const shownSummary = [
-        profile.gender !== null && profile.showGender ? t(`gender.${profile.gender}`) : t('summary.genderHidden'),
-        profileAge.age !== null && profile.ageMode === 'exact'
-            ? t('summary.age', { age: profileAge.age })
-            : profileAge.age !== null && profile.ageMode === 'range'
-              ? t('summary.ageRange', { range: ageBucket(profileAge.age).join('–') })
-              : t('summary.ageHidden'),
-    ].join(' · ');
+    const shownSummary =
+        profileDecision === 'skipped'
+            ? t('summary.skipped')
+            : profile.visibility === 'private'
+              ? t('summary.private')
+              : [
+                    profile.gender !== null ? t(`gender.${profile.gender}`) : t('summary.genderHidden'),
+                    profileAge.age !== null && profile.ageDisplay === 'exact'
+                        ? t('summary.age', { age: profileAge.age })
+                        : profileAge.age !== null
+                          ? t('summary.ageRange', { range: ageBucket(profileAge.age).join('–') })
+                          : t('summary.ageHidden'),
+                ].join(' · ');
 
     /* ------------------------------------------------- load browser state */
 
@@ -630,10 +770,13 @@ export default function Home({ appName }: Props) {
         if (storedProfile) {
             setProfile({
                 gender: storedProfile.gender,
-                showGender: storedProfile.showGender,
-                ageMode: storedProfile.ageMode,
+                visibility: storedProfile.visibility,
+                ageDisplay: storedProfile.ageDisplay,
             });
             setProfileAgeText(storedProfile.age === null ? '' : String(storedProfile.age));
+            // Returning user: profile already decided, ready to start.
+            setProfileDecision('saved');
+            setProfileStep('done');
         }
         const storedFilters = loadStoredFilters();
         if (storedFilters) {
@@ -943,13 +1086,17 @@ export default function Home({ appName }: Props) {
             setError(t('error.confirmAdult'));
             return;
         }
+        if (!flowReady) {
+            setError(t('error.finishProfileStep'));
+            return;
+        }
         if (!inputsValid) {
             setError(t('error.fixFields'));
             return;
         }
         reconcileSearchRef.current = false;
         void performSearch();
-    }, [adultConfirmed, inputsValid, performSearch, primeAudio, t]);
+    }, [adultConfirmed, flowReady, inputsValid, performSearch, primeAudio, t]);
 
     const runSessionAction = useCallback(
         async (action: string, onSuccess: (data: StateResponse) => void, extraBody?: Record<string, unknown>) => {
@@ -1276,30 +1423,120 @@ export default function Home({ appName }: Props) {
         }
     }, []);
 
+    /** Persist the profile in this browser only, with Wave 1/2 compat fields. */
+    const persistProfile = useCallback(
+        (visibility: Visibility, ageDisplay: AgeDisplay): boolean => {
+            const age = parseAgeText(profileAgeText);
+            try {
+                const stored = {
+                    gender: profile.gender,
+                    age: age.age,
+                    visibility,
+                    ageDisplay,
+                    // Kept for Wave 1/2 readers.
+                    showGender: visibility === 'public',
+                    ageMode: visibility === 'public' ? ageDisplay : 'hidden',
+                    showAge: visibility === 'public' && ageDisplay === 'exact',
+                };
+                window.localStorage.setItem(PROFILE_KEY, JSON.stringify(stored));
+                return true;
+            } catch {
+                return false;
+            }
+        },
+        [profile.gender, profileAgeText],
+    );
+
+    const focusById = useCallback((id: string) => {
+        window.requestAnimationFrame(() => document.getElementById(id)?.focus());
+    }, []);
+
+    /** Save gender/age in this browser, then ask Public or Private (same page). */
     const saveProfile = useCallback(() => {
         const age = parseAgeText(profileAgeText);
         if (!age.valid) {
             setError(t('error.ageInvalid', { min: MIN_AGE, max: MAX_AGE }));
             return;
         }
-        try {
-            const stored = {
-                gender: profile.gender,
-                age: age.age,
-                showGender: profile.showGender,
-                ageMode: profile.ageMode,
-                // Kept for Wave 1 readers: only an exact-age profile "shows" age.
-                showAge: profile.ageMode === 'exact',
-            };
-            window.localStorage.setItem(PROFILE_KEY, JSON.stringify(stored));
-            setProfileSaved(true);
-            setError(null);
-            setNotice(t('notice.profileSaved'));
-            window.setTimeout(() => setProfileSaved(false), 3000);
-        } catch {
-            setError(t('error.storageSave'));
+        if (profile.gender === null && age.age === null) {
+            setError(t('error.profileEmpty'));
+            return;
         }
-    }, [profile, profileAgeText, t]);
+        if (!persistProfile(profile.visibility, profile.ageDisplay)) {
+            setError(t('error.storageSave'));
+            return;
+        }
+        setError(null);
+        setProfileSaved(true);
+        window.setTimeout(() => setProfileSaved(false), 3000);
+        setProfileStep('visibility');
+        focusById('visibility-heading');
+    }, [focusById, persistProfile, profile.ageDisplay, profile.gender, profile.visibility, profileAgeText, t]);
+
+    /** Picking Public/Private stores the choice; Continue confirms it. */
+    const chooseVisibility = useCallback(
+        (visibility: Visibility) => {
+            setProfile((previous) => ({ ...previous, visibility }));
+            if (!persistProfile(visibility, profile.ageDisplay)) {
+                setError(t('error.storageSave'));
+            }
+        },
+        [persistProfile, profile.ageDisplay, t],
+    );
+
+    const confirmVisibility = useCallback(() => {
+        if (!persistProfile(profile.visibility, profile.ageDisplay)) {
+            setError(t('error.storageSave'));
+            return;
+        }
+        setProfileDecision('saved');
+        setProfileStep('done');
+        setError(null);
+        setNotice(t(profile.visibility === 'public' ? 'notice.profilePublic' : 'notice.profilePrivate'));
+        focusById('start-heading');
+    }, [focusById, persistProfile, profile.ageDisplay, profile.visibility, t]);
+
+    const chooseAgeDisplay = useCallback(
+        (ageDisplay: AgeDisplay) => {
+            setProfile((previous) => ({ ...previous, ageDisplay }));
+            // Persist immediately when already public so the bucket choice
+            // is what a later start would send.
+            if (profile.visibility === 'public') {
+                persistProfile('public', ageDisplay);
+            }
+        },
+        [persistProfile, profile.visibility, profileDecision],
+    );
+
+    /** Skip: nothing saved, nothing sent, straight to the start options. */
+    const skipProfile = useCallback(() => {
+        setProfile(DEFAULT_PROFILE);
+        setProfileAgeText('');
+        setProfileDecision('skipped');
+        setProfileStep('done');
+        setError(null);
+        setNotice(t('notice.profileSkipped'));
+        focusById('start-heading');
+    }, [focusById, t]);
+
+    const editProfile = useCallback(() => {
+        setProfileStep('form');
+        focusById('profile-heading');
+    }, [focusById]);
+
+    const cancelEditProfile = useCallback(() => {
+        // Restore the saved/skipped state so unsaved edits are never sent.
+        const stored = loadStoredProfile();
+        if (stored && profileDecision === 'saved') {
+            setProfile({ gender: stored.gender, visibility: stored.visibility, ageDisplay: stored.ageDisplay });
+            setProfileAgeText(stored.age === null ? '' : String(stored.age));
+        } else {
+            setProfile(DEFAULT_PROFILE);
+            setProfileAgeText('');
+        }
+        setProfileStep('done');
+        setError(null);
+    }, [profileDecision]);
 
     const clearProfile = useCallback(() => {
         try {
@@ -1310,6 +1547,8 @@ export default function Home({ appName }: Props) {
         setProfile(DEFAULT_PROFILE);
         setProfileAgeText('');
         setProfileSaved(false);
+        setProfileDecision('undecided');
+        setProfileStep('form');
         setNotice(t('notice.profileCleared'));
     }, [t]);
 
@@ -1445,7 +1684,11 @@ export default function Home({ appName }: Props) {
     );
 
     const updateSettings = useCallback((patch: Partial<Settings>) => {
-        const next: Settings = { ...settingsRef.current, ...patch };
+        const next: Settings = {
+            ...settingsRef.current,
+            ...patch,
+            languageSet: patch.languageSet ?? (patch.language ? true : settingsRef.current.languageSet),
+        };
         setSettings(next);
         applySettingsToDocument(next);
         try {
@@ -1454,6 +1697,29 @@ export default function Home({ appName }: Props) {
             /* settings simply will not be remembered */
         }
     }, []);
+
+    const chooseMode = useCallback(
+        (mode: Mode) => {
+            // Bangladesh defaults the UI to Bangla only when the user has
+            // never picked a language themselves; never override a choice.
+            if (mode === 'bangladesh' && !settingsRef.current.languageSet) {
+                updateSettings({ mode, language: 'bn', languageSet: false });
+            } else {
+                updateSettings({ mode });
+            }
+        },
+        [updateSettings],
+    );
+
+    const chooseStartStyle = useCallback(
+        (startStyle: StartStyle) => {
+            updateSettings({ startStyle });
+            if (startStyle === 'filter') {
+                focusById('filters-heading');
+            }
+        },
+        [focusById, updateSettings],
+    );
 
     const clearAllBrowserData = useCallback(() => {
         try {
@@ -1473,6 +1739,8 @@ export default function Home({ appName }: Props) {
         setProfile(DEFAULT_PROFILE);
         setProfileAgeText('');
         setProfileSaved(false);
+        setProfileDecision('undecided');
+        setProfileStep('form');
         setFilterGender(null);
         setFilterMinText(String(MIN_AGE));
         setFilterMaxText(String(MAX_AGE));
@@ -1515,8 +1783,8 @@ export default function Home({ appName }: Props) {
     const busy = busyAction !== null;
     const inChatFlow = phase !== 'lobby';
     const controlsDisabled = !adultConfirmed || inChatFlow;
-    const canRelaxAge = filterMin.age !== MIN_AGE || filterMax.age !== MAX_AGE;
-    const canRelaxGender = filterGender !== null;
+    const canRelaxAge = settings.startStyle === 'filter' && (filterMin.age !== MIN_AGE || filterMax.age !== MAX_AGE);
+    const canRelaxGender = settings.startStyle === 'filter' && filterGender !== null;
     const showRelax = phase === 'searching' && searchElapsed >= RELAX_AFTER_SECONDS && (canRelaxAge || canRelaxGender);
     const partnerGenderText =
         partner !== null && partner.gender !== null
@@ -1552,11 +1820,11 @@ export default function Home({ appName }: Props) {
                             </div>
                         </div>
                         <div className="ms-auto flex flex-wrap items-center gap-2">
-                            {counts !== null && (
+                            {modeCounts !== null && (
                                 <span className="chip" aria-live="polite">
                                     <span className="h-2 w-2 rounded-full bg-emerald-400" aria-hidden="true" />
-                                    {t('counts.online', { count: counts.online })} ·{' '}
-                                    {t('counts.waiting', { count: counts.waiting })}
+                                    {t(`mode.${settings.mode}`)} · {t('counts.online', { count: modeCounts.online })} ·{' '}
+                                    {t('counts.waiting', { count: modeCounts.waiting })}
                                 </span>
                             )}
                             <span className="chip border-accent/50 text-accent-text">{t('chip.adults')}</span>
@@ -1615,7 +1883,38 @@ export default function Home({ appName }: Props) {
                                 )}
                             </section>
 
-                            {/* optional profile */}
+                            {/* step 1: mode pool */}
+                            <section
+                                aria-labelledby="mode-heading"
+                                className="animate-rise rounded-3xl border border-line bg-panel/90 p-5 shadow-[0_24px_60px_-30px_rgb(0_0_0/0.8)]"
+                                style={{ animationDelay: '90ms' }}
+                            >
+                                <h2 id="mode-heading" className="font-display text-lg font-semibold text-heading">
+                                    <span className="text-accent-text">1.</span> {t('mode.heading')}
+                                </h2>
+                                <p className="mt-2 text-sm leading-relaxed text-fog">{t('mode.body')}</p>
+                                <div className="mt-4">
+                                    <RadioCards
+                                        name="mode"
+                                        legend={t('mode.heading')}
+                                        value={settings.mode}
+                                        disabled={controlsDisabled}
+                                        options={MODES.map((mode) => ({
+                                            value: mode,
+                                            title: t(`mode.${mode}`),
+                                            hint:
+                                                t(`mode.${mode}Hint`) +
+                                                (counts?.modes
+                                                    ? ` ${t('counts.online', { count: counts.modes[mode].online })} · ${t('counts.waiting', { count: counts.modes[mode].waiting })}.`
+                                                    : ''),
+                                        }))}
+                                        onChange={chooseMode}
+                                    />
+                                </div>
+                                <p className="mt-3 text-xs leading-relaxed text-fog">{t('mode.noTracking')}</p>
+                            </section>
+
+                            {/* step 2: about you (optional) */}
                             <section
                                 aria-labelledby="profile-heading"
                                 className="animate-rise rounded-3xl border border-line bg-panel/90 p-5 shadow-[0_24px_60px_-30px_rgb(0_0_0/0.8)]"
@@ -1624,375 +1923,540 @@ export default function Home({ appName }: Props) {
                                 <div className="flex items-baseline justify-between gap-3">
                                     <h2
                                         id="profile-heading"
-                                        className="font-display text-lg font-semibold text-heading"
+                                        tabIndex={-1}
+                                        className="font-display text-lg font-semibold text-heading outline-none"
                                     >
-                                        {t('profile.heading')}{' '}
+                                        <span className="text-accent-text">2.</span> {t('profile.heading')}{' '}
                                         <span className="text-sm font-normal text-fog">{t('profile.optional')}</span>
                                     </h2>
-                                    <span className="text-xs text-fog">
-                                        {t('profile.shown', { summary: shownSummary })}
-                                    </span>
-                                </div>
-                                <p className="mt-2 text-sm leading-relaxed text-fog">{t('profile.body')}</p>
-
-                                <div className="mt-4 grid grid-cols-2 gap-3">
-                                    <div>
-                                        <label
-                                            htmlFor="profile-gender"
-                                            className="mb-1.5 block text-sm font-medium text-mist"
-                                        >
-                                            {t('profile.gender')}
-                                        </label>
-                                        <select
-                                            id="profile-gender"
-                                            className="field"
-                                            disabled={controlsDisabled}
-                                            value={profile.gender ?? ''}
-                                            onChange={(event) =>
-                                                setProfile((previous) => ({
-                                                    ...previous,
-                                                    gender: isGenderValue(event.target.value)
-                                                        ? event.target.value
-                                                        : null,
-                                                }))
-                                            }
-                                        >
-                                            <option value="">{t('profile.notSet')}</option>
-                                            {GENDER_VALUES.map((value) => (
-                                                <option key={value} value={value}>
-                                                    {t(`gender.${value}`)}
-                                                </option>
-                                            ))}
-                                        </select>
-                                    </div>
-                                    <div>
-                                        <label
-                                            htmlFor="profile-age"
-                                            className="mb-1.5 block text-sm font-medium text-mist"
-                                        >
-                                            {t('profile.age')}
-                                        </label>
-                                        <input
-                                            id="profile-age"
-                                            className="field"
-                                            type="number"
-                                            inputMode="numeric"
-                                            min={MIN_AGE}
-                                            max={MAX_AGE}
-                                            placeholder="18–99"
-                                            disabled={controlsDisabled}
-                                            value={profileAgeText}
-                                            aria-invalid={profileAgeError !== null}
-                                            aria-describedby={profileAgeError ? 'profile-age-error' : undefined}
-                                            onChange={(event) => setProfileAgeText(event.target.value)}
-                                        />
-                                    </div>
-                                </div>
-                                {profileAgeError && (
-                                    <p id="profile-age-error" role="alert" className="mt-2 text-sm text-danger">
-                                        {profileAgeError}
-                                    </p>
-                                )}
-
-                                <div className="mt-4">
-                                    <SwitchRow
-                                        id="show-gender"
-                                        label={t('profile.showGender')}
-                                        hint={t('profile.showGenderHint')}
-                                        checked={profile.showGender}
-                                        disabled={controlsDisabled}
-                                        onChange={(checked) =>
-                                            setProfile((previous) => ({ ...previous, showGender: checked }))
-                                        }
-                                    />
+                                    {profileStep === 'done' && <span className="text-xs text-fog">{shownSummary}</span>}
                                 </div>
 
-                                <fieldset className="mt-4" disabled={controlsDisabled}>
-                                    <legend className="text-sm font-medium text-mist">{t('profile.ageMode')}</legend>
-                                    <div
-                                        className={`mt-2 flex rounded-xl border border-line bg-panel-2 p-1 ${controlsDisabled ? 'opacity-45' : ''}`}
-                                    >
-                                        {AGE_MODES.map((mode) => (
-                                            <label
-                                                key={mode}
-                                                htmlFor={`age-mode-${mode}`}
-                                                className={`flex-1 cursor-pointer rounded-lg px-2 py-1.5 text-center text-sm font-medium transition ${
-                                                    profile.ageMode === mode
-                                                        ? 'bg-accent text-accent-ink'
-                                                        : 'text-fog hover:text-mist'
-                                                }`}
-                                            >
-                                                <input
-                                                    id={`age-mode-${mode}`}
-                                                    type="radio"
-                                                    name="age-mode"
-                                                    value={mode}
-                                                    className="peer sr-only"
-                                                    checked={profile.ageMode === mode}
-                                                    onChange={() =>
-                                                        setProfile((previous) => ({ ...previous, ageMode: mode }))
+                                {profileStep === 'form' && (
+                                    <>
+                                        <p className="mt-2 text-sm leading-relaxed text-fog">{t('profile.body')}</p>
+                                        <div className="mt-4 grid grid-cols-2 gap-3">
+                                            <div>
+                                                <label
+                                                    htmlFor="profile-gender"
+                                                    className="mb-1.5 block text-sm font-medium text-mist"
+                                                >
+                                                    {t('profile.gender')}
+                                                </label>
+                                                <select
+                                                    id="profile-gender"
+                                                    className="field"
+                                                    disabled={controlsDisabled}
+                                                    value={profile.gender ?? ''}
+                                                    onChange={(event) =>
+                                                        setProfile((previous) => ({
+                                                            ...previous,
+                                                            gender: isGenderValue(event.target.value)
+                                                                ? event.target.value
+                                                                : null,
+                                                        }))
                                                     }
+                                                >
+                                                    <option value="">{t('profile.notSet')}</option>
+                                                    {GENDER_VALUES.map((value) => (
+                                                        <option key={value} value={value}>
+                                                            {t(`gender.${value}`)}
+                                                        </option>
+                                                    ))}
+                                                </select>
+                                            </div>
+                                            <div>
+                                                <label
+                                                    htmlFor="profile-age"
+                                                    className="mb-1.5 block text-sm font-medium text-mist"
+                                                >
+                                                    {t('profile.age')}
+                                                </label>
+                                                <input
+                                                    id="profile-age"
+                                                    className="field"
+                                                    type="number"
+                                                    inputMode="numeric"
+                                                    min={MIN_AGE}
+                                                    max={MAX_AGE}
+                                                    placeholder="18–99"
+                                                    disabled={controlsDisabled}
+                                                    value={profileAgeText}
+                                                    aria-invalid={profileAgeError !== null}
+                                                    aria-describedby={profileAgeError ? 'profile-age-error' : undefined}
+                                                    onChange={(event) => setProfileAgeText(event.target.value)}
                                                 />
-                                                <span className="peer-focus-visible:ring-2 peer-focus-visible:ring-accent">
-                                                    {t(`ageMode.${mode}`)}
-                                                </span>
-                                            </label>
-                                        ))}
-                                    </div>
-                                    <p className="mt-2 text-xs text-fog">{t(`ageMode.${profile.ageMode}Hint`)}</p>
-                                </fieldset>
-
-                                <div className="mt-5 flex flex-wrap gap-2">
-                                    <button
-                                        type="button"
-                                        onClick={saveProfile}
-                                        disabled={controlsDisabled}
-                                        className="btn-ghost flex-1"
-                                    >
-                                        {profileSaved ? t('profile.saved') : t('profile.save')}
-                                    </button>
-                                    <button type="button" onClick={clearProfile} className="btn-ghost flex-1">
-                                        {t('profile.clear')}
-                                    </button>
-                                </div>
-                            </section>
-
-                            {/* interests */}
-                            <section
-                                aria-labelledby="interests-heading"
-                                className="animate-rise rounded-3xl border border-line bg-panel/90 p-5 shadow-[0_24px_60px_-30px_rgb(0_0_0/0.8)]"
-                                style={{ animationDelay: '150ms' }}
-                            >
-                                <div className="flex items-baseline justify-between gap-3">
-                                    <h2
-                                        id="interests-heading"
-                                        className="font-display text-lg font-semibold text-heading"
-                                    >
-                                        {t('interests.heading')}{' '}
-                                        <span className="text-sm font-normal text-fog">{t('profile.optional')}</span>
-                                    </h2>
-                                    <span className="text-xs text-fog tabular-nums">
-                                        {interests.tags.length}/{MAX_INTERESTS}
-                                    </span>
-                                </div>
-                                <p className="mt-2 text-sm leading-relaxed text-fog">{t('interests.body')}</p>
-
-                                {interests.tags.length > 0 && (
-                                    <ul className="mt-3 flex flex-wrap gap-2" aria-label={t('interests.heading')}>
-                                        {interests.tags.map((tag) => (
-                                            <li key={tag} className="chip border-accent/50 text-accent-text">
-                                                {tag}
+                                            </div>
+                                        </div>
+                                        {profileAgeError && (
+                                            <p id="profile-age-error" role="alert" className="mt-2 text-sm text-danger">
+                                                {profileAgeError}
+                                            </p>
+                                        )}
+                                        <div className="mt-5 flex flex-wrap gap-2">
+                                            {profileDecision === 'saved' ? (
                                                 <button
                                                     type="button"
+                                                    onClick={cancelEditProfile}
                                                     disabled={controlsDisabled}
-                                                    onClick={() => removeInterest(tag)}
-                                                    aria-label={t('interests.remove', { tag })}
-                                                    className="-me-1 rounded-full px-1 leading-none transition hover:text-heading focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45"
+                                                    className="btn-ghost flex-1"
                                                 >
-                                                    ×
+                                                    {t('profile.cancelEdit')}
                                                 </button>
-                                            </li>
-                                        ))}
-                                    </ul>
-                                )}
-
-                                <div className="mt-3 flex gap-2">
-                                    <div className="min-w-0 flex-1">
-                                        <label htmlFor="interest-input" className="sr-only">
-                                            {t('interests.inputLabel')}
-                                        </label>
-                                        <input
-                                            id="interest-input"
-                                            className="field"
-                                            type="text"
-                                            maxLength={40}
-                                            placeholder={t('interests.placeholder')}
-                                            disabled={controlsDisabled || interests.tags.length >= MAX_INTERESTS}
-                                            value={interestDraft}
-                                            aria-invalid={interestError !== null}
-                                            aria-describedby={interestError ? 'interest-error' : undefined}
-                                            onChange={(event) => setInterestDraft(event.target.value)}
-                                            onKeyDown={onInterestKeyDown}
-                                        />
-                                    </div>
-                                    <button
-                                        type="button"
-                                        disabled={
-                                            controlsDisabled ||
-                                            interests.tags.length >= MAX_INTERESTS ||
-                                            interestDraft.trim() === ''
-                                        }
-                                        onClick={() => addInterest(interestDraft)}
-                                        className="btn-ghost shrink-0"
-                                    >
-                                        {t('interests.add')}
-                                    </button>
-                                </div>
-                                {interestError && (
-                                    <p id="interest-error" role="alert" className="mt-2 text-sm text-danger">
-                                        {interestError}
-                                    </p>
-                                )}
-
-                                <p className="mt-3 text-xs text-fog">{t('interests.presets')}</p>
-                                <div className="mt-1.5 flex flex-wrap gap-2">
-                                    {INTEREST_PRESETS.map((preset) => {
-                                        const added = interests.tags.includes(preset.tag);
-                                        return (
+                                            ) : (
+                                                <button
+                                                    type="button"
+                                                    onClick={skipProfile}
+                                                    disabled={controlsDisabled}
+                                                    className="btn-ghost flex-1"
+                                                >
+                                                    {t('profile.skip')}
+                                                </button>
+                                            )}
                                             <button
-                                                key={preset.tag}
+                                                type="button"
+                                                onClick={saveProfile}
+                                                disabled={controlsDisabled}
+                                                className="btn-accent flex-1"
+                                            >
+                                                {profileSaved ? t('profile.saved') : t('profile.save')}
+                                            </button>
+                                        </div>
+                                        <p className="mt-3 text-xs leading-relaxed text-fog">{t('profile.skipHint')}</p>
+                                    </>
+                                )}
+
+                                {profileStep === 'visibility' && (
+                                    <>
+                                        <h3
+                                            id="visibility-heading"
+                                            tabIndex={-1}
+                                            className="mt-3 text-sm font-semibold text-heading outline-none"
+                                        >
+                                            {t('visibility.heading')}
+                                        </h3>
+                                        <p className="mt-1.5 text-sm leading-relaxed text-fog">
+                                            {t('visibility.body')}
+                                        </p>
+                                        <div className="mt-4">
+                                            <RadioCards
+                                                name="visibility"
+                                                legend={t('visibility.heading')}
+                                                value={profile.visibility}
+                                                disabled={controlsDisabled}
+                                                options={[
+                                                    {
+                                                        value: 'public',
+                                                        title: t('visibility.public'),
+                                                        hint: t('visibility.publicHint'),
+                                                    },
+                                                    {
+                                                        value: 'private',
+                                                        title: t('visibility.private'),
+                                                        hint: t('visibility.privateHint'),
+                                                    },
+                                                ]}
+                                                onChange={chooseVisibility}
+                                            />
+                                        </div>
+                                        {profile.visibility === 'public' && (
+                                            <fieldset className="mt-4" disabled={controlsDisabled}>
+                                                <legend className="text-sm font-medium text-mist">
+                                                    {t('profile.ageMode')}
+                                                </legend>
+                                                <div
+                                                    className={`mt-2 flex rounded-xl border border-line bg-panel-2 p-1 ${controlsDisabled ? 'opacity-45' : ''}`}
+                                                >
+                                                    {AGE_DISPLAYS.map((display) => (
+                                                        <label
+                                                            key={display}
+                                                            htmlFor={`age-display-${display}`}
+                                                            className={`flex-1 cursor-pointer rounded-lg px-2 py-1.5 text-center text-sm font-medium transition ${
+                                                                profile.ageDisplay === display
+                                                                    ? 'bg-accent text-accent-ink'
+                                                                    : 'text-fog hover:text-mist'
+                                                            }`}
+                                                        >
+                                                            <input
+                                                                id={`age-display-${display}`}
+                                                                type="radio"
+                                                                name="age-display"
+                                                                value={display}
+                                                                className="peer sr-only"
+                                                                checked={profile.ageDisplay === display}
+                                                                onChange={() => chooseAgeDisplay(display)}
+                                                            />
+                                                            <span className="peer-focus-visible:ring-2 peer-focus-visible:ring-accent">
+                                                                {t(`ageMode.${display}`)}
+                                                            </span>
+                                                        </label>
+                                                    ))}
+                                                </div>
+                                                <p className="mt-2 text-xs text-fog">
+                                                    {t(`ageMode.${profile.ageDisplay}Hint`)}
+                                                </p>
+                                            </fieldset>
+                                        )}
+                                        <button
+                                            type="button"
+                                            onClick={confirmVisibility}
+                                            disabled={controlsDisabled}
+                                            className="btn-accent mt-5 w-full"
+                                        >
+                                            {t('visibility.continue')}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={editProfile}
+                                            disabled={controlsDisabled}
+                                            className="btn-ghost mt-2 w-full"
+                                        >
+                                            {t('profile.backToForm')}
+                                        </button>
+                                    </>
+                                )}
+
+                                {profileStep === 'done' && (
+                                    <>
+                                        <p className="mt-2 text-sm leading-relaxed text-fog">
+                                            {profileDecision === 'skipped'
+                                                ? t('profile.skippedSummary')
+                                                : profile.visibility === 'public'
+                                                  ? t('profile.publicSummary', { summary: shownSummary })
+                                                  : t('profile.privateSummary')}
+                                        </p>
+                                        <div className="mt-4 flex flex-wrap gap-2">
+                                            <button
+                                                type="button"
+                                                onClick={editProfile}
+                                                disabled={controlsDisabled}
+                                                className="btn-ghost flex-1"
+                                            >
+                                                {profileDecision === 'skipped'
+                                                    ? t('profile.addProfile')
+                                                    : t('profile.edit')}
+                                            </button>
+                                            {profileDecision === 'saved' && (
+                                                <>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setProfileStep('visibility');
+                                                            focusById('visibility-heading');
+                                                        }}
+                                                        disabled={controlsDisabled}
+                                                        className="btn-ghost flex-1"
+                                                    >
+                                                        {t('visibility.change')}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={clearProfile}
+                                                        disabled={controlsDisabled}
+                                                        className="btn-ghost flex-1"
+                                                    >
+                                                        {t('profile.clear')}
+                                                    </button>
+                                                </>
+                                            )}
+                                        </div>
+                                    </>
+                                )}
+                            </section>
+
+                            {/* filter panels: only in Filter start style */}
+                            {settings.startStyle === 'filter' && (
+                                <>
+                                    {/* interests */}
+                                    <section
+                                        aria-labelledby="interests-heading"
+                                        className="animate-rise rounded-3xl border border-line bg-panel/90 p-5 shadow-[0_24px_60px_-30px_rgb(0_0_0/0.8)]"
+                                        style={{ animationDelay: '150ms' }}
+                                    >
+                                        <div className="flex items-baseline justify-between gap-3">
+                                            <h2
+                                                id="interests-heading"
+                                                className="font-display text-lg font-semibold text-heading"
+                                            >
+                                                {t('interests.heading')}{' '}
+                                                <span className="text-sm font-normal text-fog">
+                                                    {t('profile.optional')}
+                                                </span>
+                                            </h2>
+                                            <span className="text-xs text-fog tabular-nums">
+                                                {interests.tags.length}/{MAX_INTERESTS}
+                                            </span>
+                                        </div>
+                                        <p className="mt-2 text-sm leading-relaxed text-fog">{t('interests.body')}</p>
+
+                                        {interests.tags.length > 0 && (
+                                            <ul
+                                                className="mt-3 flex flex-wrap gap-2"
+                                                aria-label={t('interests.heading')}
+                                            >
+                                                {interests.tags.map((tag) => (
+                                                    <li key={tag} className="chip border-accent/50 text-accent-text">
+                                                        {tag}
+                                                        <button
+                                                            type="button"
+                                                            disabled={controlsDisabled}
+                                                            onClick={() => removeInterest(tag)}
+                                                            aria-label={t('interests.remove', { tag })}
+                                                            className="-me-1 rounded-full px-1 leading-none transition hover:text-heading focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45"
+                                                        >
+                                                            ×
+                                                        </button>
+                                                    </li>
+                                                ))}
+                                            </ul>
+                                        )}
+
+                                        <div className="mt-3 flex gap-2">
+                                            <div className="min-w-0 flex-1">
+                                                <label htmlFor="interest-input" className="sr-only">
+                                                    {t('interests.inputLabel')}
+                                                </label>
+                                                <input
+                                                    id="interest-input"
+                                                    className="field"
+                                                    type="text"
+                                                    maxLength={40}
+                                                    placeholder={t('interests.placeholder')}
+                                                    disabled={
+                                                        controlsDisabled || interests.tags.length >= MAX_INTERESTS
+                                                    }
+                                                    value={interestDraft}
+                                                    aria-invalid={interestError !== null}
+                                                    aria-describedby={interestError ? 'interest-error' : undefined}
+                                                    onChange={(event) => setInterestDraft(event.target.value)}
+                                                    onKeyDown={onInterestKeyDown}
+                                                />
+                                            </div>
+                                            <button
                                                 type="button"
                                                 disabled={
-                                                    controlsDisabled || added || interests.tags.length >= MAX_INTERESTS
+                                                    controlsDisabled ||
+                                                    interests.tags.length >= MAX_INTERESTS ||
+                                                    interestDraft.trim() === ''
                                                 }
-                                                aria-pressed={added}
-                                                onClick={() => addInterest(preset.tag)}
-                                                className={`chip transition focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:outline-none disabled:cursor-not-allowed ${
-                                                    added
-                                                        ? 'border-accent/50 text-accent-text opacity-70'
-                                                        : 'hover:border-fog/50 hover:bg-panel-3 disabled:opacity-45'
-                                                }`}
+                                                onClick={() => addInterest(interestDraft)}
+                                                className="btn-ghost shrink-0"
                                             >
-                                                {t(preset.labelKey)}
+                                                {t('interests.add')}
                                             </button>
-                                        );
-                                    })}
-                                </div>
+                                        </div>
+                                        {interestError && (
+                                            <p id="interest-error" role="alert" className="mt-2 text-sm text-danger">
+                                                {interestError}
+                                            </p>
+                                        )}
 
-                                <div className="mt-4">
-                                    <SwitchRow
-                                        id="share-interests"
-                                        label={t('interests.share')}
-                                        hint={interests.share ? t('interests.shareOn') : t('interests.shareOff')}
-                                        checked={interests.share}
-                                        disabled={controlsDisabled}
-                                        onChange={(checked) => persistInterests({ ...interests, share: checked })}
-                                    />
-                                </div>
-                            </section>
+                                        <p className="mt-3 text-xs text-fog">{t('interests.presets')}</p>
+                                        <div className="mt-1.5 flex flex-wrap gap-2">
+                                            {INTEREST_PRESETS.map((preset) => {
+                                                const added = interests.tags.includes(preset.tag);
+                                                return (
+                                                    <button
+                                                        key={preset.tag}
+                                                        type="button"
+                                                        disabled={
+                                                            controlsDisabled ||
+                                                            added ||
+                                                            interests.tags.length >= MAX_INTERESTS
+                                                        }
+                                                        aria-pressed={added}
+                                                        onClick={() => addInterest(preset.tag)}
+                                                        className={`chip transition focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:outline-none disabled:cursor-not-allowed ${
+                                                            added
+                                                                ? 'border-accent/50 text-accent-text opacity-70'
+                                                                : 'hover:border-fog/50 hover:bg-panel-3 disabled:opacity-45'
+                                                        }`}
+                                                    >
+                                                        {t(preset.labelKey)}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
 
-                            {/* filters */}
-                            <section
-                                aria-labelledby="filters-heading"
-                                className="animate-rise rounded-3xl border border-line bg-panel/90 p-5 shadow-[0_24px_60px_-30px_rgb(0_0_0/0.8)]"
-                                style={{ animationDelay: '180ms' }}
-                            >
-                                <h2 id="filters-heading" className="font-display text-lg font-semibold text-heading">
-                                    {t('filters.heading')}
-                                </h2>
-                                <div className="mt-4">
-                                    <label
-                                        htmlFor="filter-gender"
-                                        className="mb-1.5 block text-sm font-medium text-mist"
+                                        <div className="mt-4">
+                                            <SwitchRow
+                                                id="share-interests"
+                                                label={t('interests.share')}
+                                                hint={
+                                                    interests.share ? t('interests.shareOn') : t('interests.shareOff')
+                                                }
+                                                checked={interests.share}
+                                                disabled={controlsDisabled}
+                                                onChange={(checked) =>
+                                                    persistInterests({ ...interests, share: checked })
+                                                }
+                                            />
+                                        </div>
+                                    </section>
+
+                                    {/* filters */}
+                                    <section
+                                        aria-labelledby="filters-heading"
+                                        className="animate-rise rounded-3xl border border-line bg-panel/90 p-5 shadow-[0_24px_60px_-30px_rgb(0_0_0/0.8)]"
+                                        style={{ animationDelay: '180ms' }}
                                     >
-                                        {t('filters.gender')}
-                                    </label>
-                                    <select
-                                        id="filter-gender"
-                                        className="field"
-                                        disabled={controlsDisabled}
-                                        value={filterGender ?? ''}
-                                        onChange={(event) => {
-                                            const gender = isGenderValue(event.target.value)
-                                                ? event.target.value
-                                                : null;
-                                            setFilterGender(gender);
-                                            persistFilters(gender, filterMinText, filterMaxText);
-                                        }}
-                                    >
-                                        <option value="">{t('filters.anyone')}</option>
-                                        {GENDER_VALUES.map((value) => (
-                                            <option key={value} value={value}>
-                                                {t(`gender.${value}`)}
-                                            </option>
-                                        ))}
-                                    </select>
-                                </div>
-                                <div className="mt-3 grid grid-cols-2 gap-3">
-                                    <div>
-                                        <label
-                                            htmlFor="filter-age-min"
-                                            className="mb-1.5 block text-sm font-medium text-mist"
+                                        <h2
+                                            id="filters-heading"
+                                            tabIndex={-1}
+                                            className="font-display text-lg font-semibold text-heading outline-none"
                                         >
-                                            {t('filters.minAge')}
-                                        </label>
-                                        <input
-                                            id="filter-age-min"
-                                            className="field"
-                                            type="number"
-                                            inputMode="numeric"
-                                            min={MIN_AGE}
-                                            max={MAX_AGE}
+                                            {t('filters.heading')}
+                                        </h2>
+                                        <div className="mt-4">
+                                            <label
+                                                htmlFor="filter-gender"
+                                                className="mb-1.5 block text-sm font-medium text-mist"
+                                            >
+                                                {t('filters.gender')}
+                                            </label>
+                                            <select
+                                                id="filter-gender"
+                                                className="field"
+                                                disabled={controlsDisabled}
+                                                value={filterGender ?? ''}
+                                                onChange={(event) => {
+                                                    const gender = isGenderValue(event.target.value)
+                                                        ? event.target.value
+                                                        : null;
+                                                    setFilterGender(gender);
+                                                    persistFilters(gender, filterMinText, filterMaxText);
+                                                }}
+                                            >
+                                                <option value="">{t('filters.anyone')}</option>
+                                                {GENDER_VALUES.map((value) => (
+                                                    <option key={value} value={value}>
+                                                        {t(`gender.${value}`)}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                        <div className="mt-3 grid grid-cols-2 gap-3">
+                                            <div>
+                                                <label
+                                                    htmlFor="filter-age-min"
+                                                    className="mb-1.5 block text-sm font-medium text-mist"
+                                                >
+                                                    {t('filters.minAge')}
+                                                </label>
+                                                <input
+                                                    id="filter-age-min"
+                                                    className="field"
+                                                    type="number"
+                                                    inputMode="numeric"
+                                                    min={MIN_AGE}
+                                                    max={MAX_AGE}
+                                                    disabled={controlsDisabled}
+                                                    value={filterMinText}
+                                                    aria-invalid={filterError !== null}
+                                                    aria-describedby={filterError ? 'filter-error' : undefined}
+                                                    onChange={(event) => {
+                                                        setFilterMinText(event.target.value);
+                                                        persistFilters(filterGender, event.target.value, filterMaxText);
+                                                    }}
+                                                />
+                                            </div>
+                                            <div>
+                                                <label
+                                                    htmlFor="filter-age-max"
+                                                    className="mb-1.5 block text-sm font-medium text-mist"
+                                                >
+                                                    {t('filters.maxAge')}
+                                                </label>
+                                                <input
+                                                    id="filter-age-max"
+                                                    className="field"
+                                                    type="number"
+                                                    inputMode="numeric"
+                                                    min={MIN_AGE}
+                                                    max={MAX_AGE}
+                                                    disabled={controlsDisabled}
+                                                    value={filterMaxText}
+                                                    aria-invalid={filterError !== null}
+                                                    aria-describedby={filterError ? 'filter-error' : undefined}
+                                                    onChange={(event) => {
+                                                        setFilterMaxText(event.target.value);
+                                                        persistFilters(filterGender, filterMinText, event.target.value);
+                                                    }}
+                                                />
+                                            </div>
+                                        </div>
+                                        {filterError && (
+                                            <p id="filter-error" role="alert" className="mt-2 text-sm text-danger">
+                                                {filterError}
+                                            </p>
+                                        )}
+                                        <p className="mt-3 text-xs leading-relaxed text-fog">{t('filters.note')}</p>
+                                        <button
+                                            type="button"
+                                            onClick={clearFilters}
                                             disabled={controlsDisabled}
-                                            value={filterMinText}
-                                            aria-invalid={filterError !== null}
-                                            aria-describedby={filterError ? 'filter-error' : undefined}
-                                            onChange={(event) => {
-                                                setFilterMinText(event.target.value);
-                                                persistFilters(filterGender, event.target.value, filterMaxText);
-                                            }}
-                                        />
-                                    </div>
-                                    <div>
-                                        <label
-                                            htmlFor="filter-age-max"
-                                            className="mb-1.5 block text-sm font-medium text-mist"
+                                            className="btn-ghost mt-4 w-full"
                                         >
-                                            {t('filters.maxAge')}
-                                        </label>
-                                        <input
-                                            id="filter-age-max"
-                                            className="field"
-                                            type="number"
-                                            inputMode="numeric"
-                                            min={MIN_AGE}
-                                            max={MAX_AGE}
-                                            disabled={controlsDisabled}
-                                            value={filterMaxText}
-                                            aria-invalid={filterError !== null}
-                                            aria-describedby={filterError ? 'filter-error' : undefined}
-                                            onChange={(event) => {
-                                                setFilterMaxText(event.target.value);
-                                                persistFilters(filterGender, filterMinText, event.target.value);
-                                            }}
-                                        />
-                                    </div>
-                                </div>
-                                {filterError && (
-                                    <p id="filter-error" role="alert" className="mt-2 text-sm text-danger">
-                                        {filterError}
-                                    </p>
-                                )}
-                                <p className="mt-3 text-xs leading-relaxed text-fog">{t('filters.note')}</p>
-                                <button
-                                    type="button"
-                                    onClick={clearFilters}
-                                    disabled={controlsDisabled}
-                                    className="btn-ghost mt-4 w-full"
-                                >
-                                    {t('filters.clear')}
-                                </button>
-                            </section>
+                                            {t('filters.clear')}
+                                        </button>
+                                    </section>
+                                </>
+                            )}
 
-                            {/* start + safety */}
+                            {/* step 3: start + safety */}
                             <section
                                 aria-labelledby="start-heading"
                                 className="animate-rise rounded-3xl border border-accent/30 bg-gradient-to-b from-panel-2/95 to-panel/95 p-5 shadow-[0_24px_60px_-28px_rgb(242_176_78/0.35)]"
                                 style={{ animationDelay: '240ms' }}
                             >
-                                <h2 id="start-heading" className="sr-only">
-                                    {t('start.heading')}
+                                <h2
+                                    id="start-heading"
+                                    tabIndex={-1}
+                                    className="font-display text-lg font-semibold text-heading outline-none"
+                                >
+                                    <span className="text-accent-text">3.</span> {t('start.heading')}
                                 </h2>
+                                <div className="mt-4">
+                                    <RadioCards
+                                        name="start-style"
+                                        legend={t('start.heading')}
+                                        value={settings.startStyle}
+                                        disabled={controlsDisabled}
+                                        options={[
+                                            {
+                                                value: 'random',
+                                                title: t('start.random'),
+                                                hint: t('start.randomHint', { mode: t(`mode.${settings.mode}`) }),
+                                            },
+                                            {
+                                                value: 'filter',
+                                                title: t('start.filter'),
+                                                hint: t('start.filterHint'),
+                                            },
+                                        ]}
+                                        onChange={chooseStartStyle}
+                                    />
+                                </div>
                                 <button
                                     type="button"
                                     onClick={startSearch}
-                                    disabled={!adultConfirmed || inChatFlow || busy || !inputsValid}
-                                    className="btn-accent w-full py-3.5 text-base"
+                                    disabled={!adultConfirmed || !flowReady || inChatFlow || busy || !inputsValid}
+                                    className="btn-accent mt-4 w-full py-3.5 text-base"
                                 >
-                                    {busyAction === 'start' ? t('start.finding') : t('start.find')}
+                                    {busyAction === 'start'
+                                        ? t('start.finding')
+                                        : settings.startStyle === 'random'
+                                          ? t('start.randomButton', { mode: t(`mode.${settings.mode}`) })
+                                          : t('start.find')}
                                 </button>
                                 <p className="mt-3 text-center text-xs text-fog">
-                                    {adultConfirmed ? t('start.mutual') : t('start.confirmFirst')}
+                                    {!adultConfirmed
+                                        ? t('start.confirmFirst')
+                                        : !flowReady
+                                          ? t('start.finishProfile')
+                                          : settings.startStyle === 'random'
+                                            ? t('start.randomNote')
+                                            : t('start.mutual')}
                                 </p>
                                 <div className="mt-4 flex gap-2.5 rounded-2xl border border-line-soft bg-ink/40 p-3.5 text-[13px] leading-relaxed text-fog">
                                     <span className="text-accent-text">
@@ -2172,14 +2636,15 @@ export default function Home({ appName }: Props) {
                                         {t('lobby.headline')}
                                     </p>
                                     <p className="mt-3 max-w-md text-sm leading-relaxed text-fog">{t('lobby.body')}</p>
-                                    {counts !== null && (
+                                    {modeCounts !== null && (
                                         <p aria-live="polite" className="mt-4 text-sm text-fog">
                                             <span
                                                 className="me-2 inline-block h-2 w-2 rounded-full bg-emerald-400 align-middle"
                                                 aria-hidden="true"
                                             />
-                                            {t('counts.online', { count: counts.online })} ·{' '}
-                                            {t('counts.waiting', { count: counts.waiting })}
+                                            {t(`mode.${settings.mode}`)} ·{' '}
+                                            {t('counts.online', { count: modeCounts.online })} ·{' '}
+                                            {t('counts.waiting', { count: modeCounts.waiting })}
                                         </p>
                                     )}
                                     <ol className="mt-8 grid w-full max-w-lg gap-3 text-left sm:grid-cols-3">
@@ -2249,10 +2714,11 @@ export default function Home({ appName }: Props) {
                                     <p aria-live="polite" className="mt-2 max-w-sm text-sm leading-relaxed text-fog">
                                         {t('searching.body')}
                                     </p>
-                                    {counts !== null && (
+                                    {modeCounts !== null && (
                                         <p aria-live="polite" className="mt-3 text-sm text-fog">
-                                            {t('counts.online', { count: counts.online })} ·{' '}
-                                            {t('counts.waiting', { count: counts.waiting })}
+                                            {t(`mode.${settings.mode}`)} ·{' '}
+                                            {t('counts.online', { count: modeCounts.online })} ·{' '}
+                                            {t('counts.waiting', { count: modeCounts.waiting })}
                                         </p>
                                     )}
                                     {showRelax && (

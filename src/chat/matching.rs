@@ -73,8 +73,57 @@ impl Default for Filters {
     }
 }
 
+/// Which matching pool someone chose. Self-selected only: the server
+/// never infers location, and pools are hard-partitioned — Bangladesh
+/// only ever matches Bangladesh, World only ever matches World.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    World,
+    Bangladesh,
+}
+
+impl Mode {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "world" => Some(Mode::World),
+            "bangladesh" => Some(Mode::Bangladesh),
+            _ => None,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Mode::World => "world",
+            Mode::Bangladesh => "bangladesh",
+        }
+    }
+}
+
+/// How someone wants to start. `Random` means no filters of their own;
+/// the server empties them even if the client sends some. It never
+/// bypasses the partner's filters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StartStyle {
+    Random,
+    Filter,
+}
+
+impl StartStyle {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "random" => Some(StartStyle::Random),
+            "filter" => Some(StartStyle::Filter),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JoinRequest {
+    pub mode: Mode,
+    pub start_style: StartStyle,
     pub shown: ShownProfile,
     pub filters: Filters,
     /// Normalized interest tags the user chose to share. Empty means
@@ -123,6 +172,8 @@ impl std::error::Error for ValidationError {}
 
 pub fn validate_join(
     adult_confirmed: bool,
+    mode: Mode,
+    start_style: StartStyle,
     shown: ShownProfile,
     filters: Filters,
     interests: &[String],
@@ -149,6 +200,19 @@ pub fn validate_join(
             return Err(ValidationError::AgeBucketTooWide);
         }
     }
+    if start_style == StartStyle::Random {
+        // Random means no filters of your own. Enforced here, server-side:
+        // whatever filters or interests the client sent are emptied, not
+        // validated or honored. The partner's filters still apply through
+        // `compatible`.
+        return Ok(JoinRequest {
+            mode,
+            start_style,
+            shown,
+            filters: Filters::default(),
+            interests: Vec::new(),
+        });
+    }
     if !(MIN_AGE..=MAX_AGE).contains(&filters.age_min) || !(MIN_AGE..=MAX_AGE).contains(&filters.age_max) {
         return Err(ValidationError::AgeOutOfRange);
     }
@@ -156,6 +220,8 @@ pub fn validate_join(
         return Err(ValidationError::AgeRangeInverted);
     }
     Ok(JoinRequest {
+        mode,
+        start_style,
         shown,
         filters,
         interests: normalize_interests(interests)?,
@@ -241,10 +307,10 @@ fn satisfies(shown: &ShownProfile, filters: &Filters) -> bool {
     true
 }
 
-/// Two people match only when each one's shown attributes satisfy the
-/// other's filters.
+/// Two people match only inside the same mode pool, and only when each
+/// one's shown attributes satisfy the other's filters.
 pub fn compatible(a: &JoinRequest, b: &JoinRequest) -> bool {
-    satisfies(&a.shown, &b.filters) && satisfies(&b.shown, &a.filters)
+    a.mode == b.mode && satisfies(&a.shown, &b.filters) && satisfies(&b.shown, &a.filters)
 }
 
 /// One person waiting for a partner.
@@ -308,12 +374,20 @@ mod tests {
     use super::*;
 
     fn join(shown: ShownProfile, filters: Filters) -> JoinRequest {
-        validate_join(true, shown, filters, &[]).expect("valid join")
+        validate_join(true, Mode::World, StartStyle::Filter, shown, filters, &[]).expect("valid join")
     }
 
     fn join_with_interests(interests: &[&str]) -> JoinRequest {
         let raw: Vec<String> = interests.iter().map(|tag| (*tag).to_owned()).collect();
-        validate_join(true, ShownProfile::default(), Filters::default(), &raw).expect("valid join")
+        validate_join(
+            true,
+            Mode::World,
+            StartStyle::Filter,
+            ShownProfile::default(),
+            Filters::default(),
+            &raw,
+        )
+        .expect("valid join")
     }
 
     fn shown(gender: Option<Gender>, age: Option<u8>) -> ShownProfile {
@@ -405,27 +479,85 @@ mod tests {
 
     #[test]
     fn age_boundaries_18_and_99_are_accepted() {
-        assert!(validate_join(true, shown(None, Some(18)), Filters::default(), &[]).is_ok());
-        assert!(validate_join(true, shown(None, Some(99)), Filters::default(), &[]).is_ok());
-        assert!(validate_join(true, shown(None, None), filters(None, 18, 99), &[]).is_ok());
+        assert!(
+            validate_join(
+                true,
+                Mode::World,
+                StartStyle::Filter,
+                shown(None, Some(18)),
+                Filters::default(),
+                &[]
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_join(
+                true,
+                Mode::World,
+                StartStyle::Filter,
+                shown(None, Some(99)),
+                Filters::default(),
+                &[]
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_join(
+                true,
+                Mode::World,
+                StartStyle::Filter,
+                shown(None, None),
+                filters(None, 18, 99),
+                &[]
+            )
+            .is_ok()
+        );
     }
 
     #[test]
     fn ages_outside_18_to_99_are_rejected() {
         assert_eq!(
-            validate_join(true, shown(None, Some(17)), Filters::default(), &[]),
+            validate_join(
+                true,
+                Mode::World,
+                StartStyle::Filter,
+                shown(None, Some(17)),
+                Filters::default(),
+                &[]
+            ),
             Err(ValidationError::AgeOutOfRange)
         );
         assert_eq!(
-            validate_join(true, shown(None, Some(100)), Filters::default(), &[]),
+            validate_join(
+                true,
+                Mode::World,
+                StartStyle::Filter,
+                shown(None, Some(100)),
+                Filters::default(),
+                &[]
+            ),
             Err(ValidationError::AgeOutOfRange)
         );
         assert_eq!(
-            validate_join(true, shown(None, None), filters(None, 17, 99), &[]),
+            validate_join(
+                true,
+                Mode::World,
+                StartStyle::Filter,
+                shown(None, None),
+                filters(None, 17, 99),
+                &[]
+            ),
             Err(ValidationError::AgeOutOfRange)
         );
         assert_eq!(
-            validate_join(true, shown(None, None), filters(None, 18, 100), &[]),
+            validate_join(
+                true,
+                Mode::World,
+                StartStyle::Filter,
+                shown(None, None),
+                filters(None, 18, 100),
+                &[]
+            ),
             Err(ValidationError::AgeOutOfRange)
         );
     }
@@ -433,7 +565,14 @@ mod tests {
     #[test]
     fn inverted_age_range_is_rejected() {
         assert_eq!(
-            validate_join(true, shown(None, None), filters(None, 40, 30), &[]),
+            validate_join(
+                true,
+                Mode::World,
+                StartStyle::Filter,
+                shown(None, None),
+                filters(None, 40, 30),
+                &[]
+            ),
             Err(ValidationError::AgeRangeInverted)
         );
     }
@@ -441,7 +580,14 @@ mod tests {
     #[test]
     fn adult_confirmation_is_required() {
         assert_eq!(
-            validate_join(false, shown(None, None), Filters::default(), &[]),
+            validate_join(
+                false,
+                Mode::World,
+                StartStyle::Filter,
+                shown(None, None),
+                Filters::default(),
+                &[]
+            ),
             Err(ValidationError::AdultConfirmationRequired)
         );
     }
@@ -524,28 +670,66 @@ mod tests {
             age_range: Some((25, 34)),
         };
         assert_eq!(
-            validate_join(true, both, Filters::default(), &[]),
+            validate_join(true, Mode::World, StartStyle::Filter, both, Filters::default(), &[]),
             Err(ValidationError::AgeDisplayConflict)
         );
     }
 
     #[test]
     fn age_bucket_bounds_and_width_are_validated() {
-        assert!(validate_join(true, shown_bucket(20, 29), Filters::default(), &[]).is_ok());
+        assert!(
+            validate_join(
+                true,
+                Mode::World,
+                StartStyle::Filter,
+                shown_bucket(20, 29),
+                Filters::default(),
+                &[]
+            )
+            .is_ok()
+        );
         assert_eq!(
-            validate_join(true, shown_bucket(17, 25), Filters::default(), &[]),
+            validate_join(
+                true,
+                Mode::World,
+                StartStyle::Filter,
+                shown_bucket(17, 25),
+                Filters::default(),
+                &[]
+            ),
             Err(ValidationError::AgeOutOfRange)
         );
         assert_eq!(
-            validate_join(true, shown_bucket(90, 100), Filters::default(), &[]),
+            validate_join(
+                true,
+                Mode::World,
+                StartStyle::Filter,
+                shown_bucket(90, 100),
+                Filters::default(),
+                &[]
+            ),
             Err(ValidationError::AgeOutOfRange)
         );
         assert_eq!(
-            validate_join(true, shown_bucket(34, 25), Filters::default(), &[]),
+            validate_join(
+                true,
+                Mode::World,
+                StartStyle::Filter,
+                shown_bucket(34, 25),
+                Filters::default(),
+                &[]
+            ),
             Err(ValidationError::AgeRangeInverted)
         );
         assert_eq!(
-            validate_join(true, shown_bucket(20, 30), Filters::default(), &[]),
+            validate_join(
+                true,
+                Mode::World,
+                StartStyle::Filter,
+                shown_bucket(20, 30),
+                Filters::default(),
+                &[]
+            ),
             Err(ValidationError::AgeBucketTooWide)
         );
     }
@@ -563,7 +747,14 @@ mod tests {
             .map(|tag| (*tag).to_owned())
             .collect();
         assert_eq!(
-            validate_join(true, ShownProfile::default(), Filters::default(), &six),
+            validate_join(
+                true,
+                Mode::World,
+                StartStyle::Filter,
+                ShownProfile::default(),
+                Filters::default(),
+                &six
+            ),
             Err(ValidationError::TooManyInterests)
         );
         let invalid_tags: Vec<String> = ["a", "#a", "", "hello!", "a@b", "music🎵"]
@@ -575,6 +766,8 @@ mod tests {
             assert_eq!(
                 validate_join(
                     true,
+                    Mode::World,
+                    StartStyle::Filter,
                     ShownProfile::default(),
                     Filters::default(),
                     std::slice::from_ref(invalid)
@@ -589,7 +782,17 @@ mod tests {
             .map(|tag| (*tag).to_owned())
             .chain(std::iter::once("a".repeat(24)))
             .collect();
-        assert!(validate_join(true, ShownProfile::default(), Filters::default(), &five).is_ok());
+        assert!(
+            validate_join(
+                true,
+                Mode::World,
+                StartStyle::Filter,
+                ShownProfile::default(),
+                Filters::default(),
+                &five
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -641,5 +844,100 @@ mod tests {
         let queue = vec![waiting("waiting", join_with_interests(&[]), 1)];
         let newcomer = waiting("me", join_with_interests(&[]), 2);
         assert_eq!(find_match(&queue, &newcomer), Some(0));
+    }
+
+    #[test]
+    fn mode_and_start_style_parse_only_known_values() {
+        assert_eq!(Mode::parse("world"), Some(Mode::World));
+        assert_eq!(Mode::parse("bangladesh"), Some(Mode::Bangladesh));
+        assert_eq!(Mode::parse("mars"), None);
+        assert_eq!(Mode::parse(""), None);
+        assert_eq!(StartStyle::parse("random"), Some(StartStyle::Random));
+        assert_eq!(StartStyle::parse("filter"), Some(StartStyle::Filter));
+        assert_eq!(StartStyle::parse("anything"), None);
+    }
+
+    #[test]
+    fn bangladesh_never_matches_world_even_when_filters_fit() {
+        let bd = validate_join(
+            true,
+            Mode::Bangladesh,
+            StartStyle::Filter,
+            shown(Some(Gender::Female), Some(25)),
+            Filters::default(),
+            &[],
+        )
+        .unwrap();
+        let world = join(shown(Some(Gender::Male), Some(28)), Filters::default());
+        assert!(!compatible(&bd, &world));
+        assert!(!compatible(&world, &bd));
+
+        // The queue search respects the partition too, and the same-mode
+        // candidate behind the cross-mode one is the one who matches.
+        let bd_partner = validate_join(
+            true,
+            Mode::Bangladesh,
+            StartStyle::Filter,
+            shown(Some(Gender::Male), Some(28)),
+            Filters::default(),
+            &[],
+        )
+        .unwrap();
+        let queue = vec![waiting("world", world, 1), waiting("bd", bd_partner, 2)];
+        let newcomer = waiting("me", bd, 3);
+        assert_eq!(find_match(&queue, &newcomer), Some(1));
+    }
+
+    #[test]
+    fn random_empties_own_filters_and_interests_server_side() {
+        // Even an inverted age range and invalid interests are ignored in
+        // random mode: the server empties them instead of honoring them.
+        let request = validate_join(
+            true,
+            Mode::World,
+            StartStyle::Random,
+            shown(Some(Gender::Female), Some(25)),
+            filters(Some(Gender::Female), 40, 30),
+            &["not a valid tag!".to_owned()],
+        )
+        .unwrap();
+        assert_eq!(request.filters, Filters::default());
+        assert!(request.interests.is_empty());
+
+        // So a man matches her even though the client sent a female filter.
+        let partner = join(shown(Some(Gender::Male), Some(28)), Filters::default());
+        assert!(compatible(&request, &partner));
+    }
+
+    #[test]
+    fn random_still_respects_the_partners_filters() {
+        // She chose Random and shows nothing (private/skipped profile);
+        // he filters for a shown female profile, so they must not match.
+        let random_hidden = validate_join(
+            true,
+            Mode::World,
+            StartStyle::Random,
+            shown(None, None),
+            Filters::default(),
+            &[],
+        )
+        .unwrap();
+        let filtering = join(
+            shown(Some(Gender::Male), Some(28)),
+            filters(Some(Gender::Female), 18, 99),
+        );
+        assert!(!compatible(&random_hidden, &filtering));
+
+        // A public profile that fits his filter does match.
+        let random_public = validate_join(
+            true,
+            Mode::World,
+            StartStyle::Random,
+            shown(Some(Gender::Female), Some(25)),
+            Filters::default(),
+            &[],
+        )
+        .unwrap();
+        assert!(compatible(&random_public, &filtering));
     }
 }

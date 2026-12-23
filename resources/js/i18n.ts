@@ -19,6 +19,14 @@ const en: Record<string, string> = {
     'counts.online': '{count} online',
     'counts.waiting': '{count} waiting',
 
+    'mode.heading': 'Choose your mode',
+    'mode.body': 'Two separate pools. You only meet people who chose the same mode as you.',
+    'mode.world': 'World',
+    'mode.worldHint': "You'll only meet people who also chose World.",
+    'mode.bangladesh': 'Bangladesh',
+    'mode.bangladeshHint': "You'll only meet people who also chose Bangladesh.",
+    'mode.noTracking': 'Mode is your choice only — we never check your location or IP address.',
+
     'adult.heading': 'Adults only',
     'adult.confirmed':
         'You confirmed you are 18 or older. We remember that only for this browser session — never on the server.',
@@ -52,6 +60,33 @@ const en: Record<string, string> = {
     'summary.age': 'age {age}',
     'summary.ageRange': 'age {range}',
     'summary.ageHidden': 'age hidden',
+    'profile.skip': 'Skip',
+    'profile.skipHint':
+        'Skip and nothing is saved or sent — strangers see “Not shared”. Saving is just as easy to undo: clear it any time.',
+    'profile.cancelEdit': 'Cancel editing',
+    'profile.backToForm': 'Back to gender & age',
+    'profile.edit': 'Edit profile',
+    'profile.addProfile': 'Add a profile',
+    'profile.skippedSummary': 'Skipped — no profile saved, nothing sent. Strangers see “Not shared”.',
+    'profile.publicSummary': 'Public profile: strangers see {summary}, and it can match their filters.',
+    'profile.privateSummary':
+        'Private profile: saved only in this browser and never sent. Strangers see “Not shared”, and specific gender/age filters will not match you.',
+    'visibility.heading': 'Should this data be public or private?',
+    'visibility.body': 'Your gender and age are saved in this browser either way. Now choose who may see them:',
+    'visibility.public': 'Public',
+    'visibility.publicHint': 'Shown to your partner, and it can satisfy their gender/age filters.',
+    'visibility.private': 'Private',
+    'visibility.privateHint':
+        'Saved in this browser only, never sent to the server. Partner sees “Not shared”, and specific gender/age filters will not match you.',
+    'visibility.continue': 'Continue',
+    'visibility.change': 'Public / Private',
+    'notice.profilePublic': 'Public profile saved in this browser. Strangers will see it when you chat.',
+    'notice.profilePrivate': 'Private profile saved in this browser only. It is never sent to the server.',
+    'notice.profileSkipped': 'Skipped. No profile saved, nothing will be sent.',
+    'error.profileEmpty': 'Choose a gender or enter an age to save — or tap Skip.',
+    'error.finishProfileStep': 'First skip the profile step, or save and choose Public or Private.',
+    'summary.skipped': 'skipped',
+    'summary.private': 'private',
     'profile.save': 'Save in this browser',
     'profile.saved': 'Saved in this browser',
     'profile.clear': 'Clear saved profile',
@@ -97,6 +132,14 @@ const en: Record<string, string> = {
     'notice.filtersCleared': 'Filters cleared — anyone aged 18 to 99 can match with you.',
 
     'start.heading': 'Start chatting',
+    'start.random': 'Random',
+    'start.randomHint': 'Fastest match in {mode}. No filters of your own.',
+    'start.filter': 'Filter',
+    'start.filterHint': 'Choose gender, age range, and interests first.',
+    'start.randomButton': 'Start random chat in {mode}',
+    'start.randomNote':
+        'Random has no filters of your own — but you still only match someone whose filters your public profile fits.',
+    'start.finishProfile': 'Finish step 2 first: Skip, or Save and choose Public or Private.',
     'start.find': 'Find a stranger',
     'start.finding': 'Finding a stranger…',
     'start.mutual': 'Matching is mutual: your filters and theirs must both fit.',
@@ -114,7 +157,7 @@ const en: Record<string, string> = {
     'settings.alertsHint': 'A short beep and vibration when a stranger connects.',
     'settings.clearAll': 'Clear all my browser data',
     'settings.clearAllHint':
-        'Removes your saved profile, filters, interests, settings, and the 18+ confirmation from this browser.',
+        'Removes your saved profile, filters, interests, mode, settings, and the 18+ confirmation from this browser.',
     'settings.clearConfirm': 'Clear everything saved in this browser?',
     'settings.clearYes': 'Yes, clear it all',
     'settings.cancel': 'Cancel',
@@ -131,13 +174,13 @@ const en: Record<string, string> = {
 
     'lobby.headline': 'Someone out there is awake, too.',
     'lobby.body':
-        'Set what strangers may see (or nothing at all), choose who you would like to meet, and we will pair you with one anonymous adult. When either of you leaves, it is gone — no names, no history.',
-    'lobby.step1.title': 'Confirm 18+',
-    'lobby.step1.text': 'One tap, remembered only for this session.',
-    'lobby.step2.title': 'Choose your terms',
-    'lobby.step2.text': 'Show a detail, hide it, or filter who you meet.',
-    'lobby.step3.title': 'Talk, then vanish',
-    'lobby.step3.text': 'Next, end, or report whenever you like.',
+        'Pick World or Bangladesh, skip or save your gender and age, choose Public or Private, then go Random or Filter. When either of you leaves, it is gone — no names, no history.',
+    'lobby.step1.title': 'World or Bangladesh',
+    'lobby.step1.text': 'Two separate pools — you only meet your own mode.',
+    'lobby.step2.title': 'Skip, or save + Public/Private',
+    'lobby.step2.text': 'Private data never leaves this browser.',
+    'lobby.step3.title': 'Random or Filter',
+    'lobby.step3.text': 'Fastest match, or choose who you meet.',
 
     'searching.heading': 'Looking for your stranger…',
     'searching.body':
@@ -227,7 +270,7 @@ const en: Record<string, string> = {
     'error.http': 'Something went wrong (HTTP {status}). Please try again.',
 
     'footer.line': '{name} — anonymous text chat for adults. No accounts, no names, no chat history.',
-    'footer.browser': 'Your profile, filters, interests, and settings live only in this browser.',
+    'footer.browser': 'Your profile, filters, interests, mode, and settings live only in this browser.',
 };
 
 const bn: Record<string, string> = {
@@ -238,6 +281,14 @@ const bn: Record<string, string> = {
     'chip.noHistory': 'চ্যাটের ইতিহাস থাকে না',
     'counts.online': '{count} জন অনলাইনে',
     'counts.waiting': '{count} জন অপেক্ষা করছেন',
+
+    'mode.heading': 'আপনার মোড বেছে নিন',
+    'mode.body': 'দুটি আলাদা পুল। আপনি শুধু তাঁদের সঙ্গেই দেখা পাবেন যাঁরা আপনার মতোই একই মোড বেছে নিয়েছেন।',
+    'mode.world': 'World (বিশ্ব)',
+    'mode.worldHint': 'আপনি শুধু তাঁদের সঙ্গেই দেখা পাবেন যাঁরাও World বেছে নিয়েছেন।',
+    'mode.bangladesh': 'Bangladesh (বাংলাদেশ)',
+    'mode.bangladeshHint': 'আপনি শুধু তাঁদের সঙ্গেই দেখা পাবেন যাঁরাও Bangladesh বেছে নিয়েছেন।',
+    'mode.noTracking': 'মোড শুধুই আপনার পছন্দ — আমরা কখনোই আপনার অবস্থান বা IP ঠিকানা যাচাই করি না।',
 
     'adult.heading': 'শুধু প্রাপ্তবয়স্কদের জন্য',
     'adult.confirmed':
@@ -271,6 +322,33 @@ const bn: Record<string, string> = {
     'summary.age': 'বয়স {age}',
     'summary.ageRange': 'বয়স {range}',
     'summary.ageHidden': 'বয়স লুকানো',
+    'profile.skip': 'এড়িয়ে যান (Skip)',
+    'profile.skipHint':
+        'এড়িয়ে গেলে কিছুই সংরক্ষিত বা পাঠানো হয় না — অপরিচিতরা “শেয়ার করা হয়নি” দেখবেন। সংরক্ষণ করলেও যেকোনো সময় মুছে ফেলা যায়।',
+    'profile.cancelEdit': 'সম্পাদনা বাতিল করুন',
+    'profile.backToForm': 'লিঙ্গ ও বয়সে ফিরুন',
+    'profile.edit': 'প্রোফাইল সম্পাদনা করুন',
+    'profile.addProfile': 'প্রোফাইল যোগ করুন',
+    'profile.skippedSummary': 'এড়িয়ে গেছেন — কোনো প্রোফাইল সংরক্ষিত হয়নি, কিছুই পাঠানো হয় না। অপরিচিতরা “শেয়ার করা হয়নি” দেখবেন।',
+    'profile.publicSummary': 'পাবলিক প্রোফাইল: অপরিচিতরা {summary} দেখতে পাবেন, এবং এটি তাঁদের ফিল্টারের সঙ্গে মিলতে পারে।',
+    'profile.privateSummary':
+        'প্রাইভেট প্রোফাইল: শুধু এই ব্রাউজারেই সংরক্ষিত, কখনোই পাঠানো হয় না। অপরিচিতরা “শেয়ার করা হয়নি” দেখবেন, এবং নির্দিষ্ট লিঙ্গ/বয়সের ফিল্টার আপনার সঙ্গে মিলবে না।',
+    'visibility.heading': 'এই তথ্য পাবলিক হবে, নাকি প্রাইভেট?',
+    'visibility.body': 'আপনার লিঙ্গ ও বয়স যেভাবেই হোক এই ব্রাউজারে সংরক্ষিত হয়েছে। এখন বেছে নিন কে এগুলো দেখতে পাবেন:',
+    'visibility.public': 'Public (পাবলিক)',
+    'visibility.publicHint': 'আপনার সঙ্গীকে দেখানো হবে, এবং এটি তাঁর লিঙ্গ/বয়সের ফিল্টারের সঙ্গে মিলতে পারে।',
+    'visibility.private': 'Private (প্রাইভেট)',
+    'visibility.privateHint':
+        'শুধু এই ব্রাউজারেই সংরক্ষিত, সার্ভারে কখনোই পাঠানো হয় না। সঙ্গী “শেয়ার করা হয়নি” দেখবেন, এবং নির্দিষ্ট লিঙ্গ/বয়সের ফিল্টার আপনার সঙ্গে মিলবে না।',
+    'visibility.continue': 'এগিয়ে যান',
+    'visibility.change': 'Public / Private',
+    'notice.profilePublic': 'পাবলিক প্রোফাইল এই ব্রাউজারে সংরক্ষিত হয়েছে। চ্যাটের সময় অপরিচিতরা এটি দেখতে পাবেন।',
+    'notice.profilePrivate': 'প্রাইভেট প্রোফাইল শুধু এই ব্রাউজারেই সংরক্ষিত হয়েছে। এটি সার্ভারে কখনোই পাঠানো হয় না।',
+    'notice.profileSkipped': 'এড়িয়ে গেছেন। কোনো প্রোফাইল সংরক্ষিত হয়নি, কিছুই পাঠানো হবে না।',
+    'error.profileEmpty': 'সংরক্ষণ করতে লিঙ্গ বেছে নিন বা বয়স দিন — অথবা Skip চাপুন।',
+    'error.finishProfileStep': 'আগে প্রোফাইলের ধাপটি এড়িয়ে যান, অথবা সংরক্ষণ করে Public বা Private বেছে নিন।',
+    'summary.skipped': 'এড়িয়ে গেছেন',
+    'summary.private': 'প্রাইভেট',
     'profile.save': 'এই ব্রাউজারে সংরক্ষণ করুন',
     'profile.saved': 'এই ব্রাউজারে সংরক্ষিত হয়েছে',
     'profile.clear': 'সংরক্ষিত প্রোফাইল মুছুন',
@@ -316,6 +394,14 @@ const bn: Record<string, string> = {
     'notice.filtersCleared': 'ফিল্টার মুছে ফেলা হয়েছে — 18 থেকে 99 বছর বয়সী যে কেউ আপনার সঙ্গে মিলতে পারবেন।',
 
     'start.heading': 'চ্যাট শুরু করুন',
+    'start.random': 'Random (এলোমেলো)',
+    'start.randomHint': '{mode}-এ সবচেয়ে দ্রুত ম্যাচ। নিজের কোনো ফিল্টার নেই।',
+    'start.filter': 'Filter (ফিল্টার)',
+    'start.filterHint': 'আগে লিঙ্গ, বয়সের পরিসর ও আগ্রহ বেছে নিন।',
+    'start.randomButton': '{mode}-এ র‍্যান্ডম চ্যাট শুরু করুন',
+    'start.randomNote':
+        'র‍্যান্ডমে নিজের কোনো ফিল্টার থাকে না — তবে আপনি শুধু তাঁর সঙ্গেই মিলবেন যাঁর ফিল্টারের সঙ্গে আপনার পাবলিক প্রোফাইল মেলে।',
+    'start.finishProfile': 'আগে ২ নম্বর ধাপ শেষ করুন: Skip করুন, অথবা সংরক্ষণ করে Public বা Private বেছে নিন।',
     'start.find': 'একজন অপরিচিতকে খুঁজুন',
     'start.finding': 'অপরিচিতকে খোঁজা হচ্ছে…',
     'start.mutual': 'ম্যাচিং পারস্পরিক: আপনার ও তাঁর — দুজনের ফিল্টারই মিলতে হবে।',
@@ -332,7 +418,7 @@ const bn: Record<string, string> = {
     'settings.alerts': 'ম্যাচ হলে শব্দ ও কম্পন',
     'settings.alertsHint': 'অপরিচিত কেউ যুক্ত হলে ছোট্ট একটি শব্দ ও কম্পন হবে।',
     'settings.clearAll': 'আমার সব ব্রাউজার ডেটা মুছুন',
-    'settings.clearAllHint': 'এই ব্রাউজার থেকে আপনার সংরক্ষিত প্রোফাইল, ফিল্টার, আগ্রহ, সেটিংস এবং 18+ নিশ্চিতকরণ মুছে ফেলবে।',
+    'settings.clearAllHint': 'এই ব্রাউজার থেকে আপনার সংরক্ষিত প্রোফাইল, ফিল্টার, আগ্রহ, মোড, সেটিংস এবং 18+ নিশ্চিতকরণ মুছে ফেলবে।',
     'settings.clearConfirm': 'এই ব্রাউজারে সংরক্ষিত সবকিছু মুছে ফেলবেন?',
     'settings.clearYes': 'হ্যাঁ, সব মুছুন',
     'settings.cancel': 'বাতিল',
@@ -349,13 +435,13 @@ const bn: Record<string, string> = {
 
     'lobby.headline': 'বাইরে কোথাও কেউ একজন জেগে আছেন।',
     'lobby.body':
-        'অপরিচিতরা কী দেখতে পাবেন তা ঠিক করুন (বা কিছুই নয়), কার সঙ্গে দেখা করতে চান বেছে নিন, আর আমরা আপনাকে একজন বেনামি প্রাপ্তবয়স্কের সঙ্গে জুড়ে দেব। যেকোনো একজন চলে গেলেই সব শেষ — কোনো নাম নেই, ইতিহাস নেই।',
-    'lobby.step1.title': '18+ নিশ্চিত করুন',
-    'lobby.step1.text': 'একটি ট্যাপ, শুধু এই সেশনের জন্যই মনে রাখা হয়।',
-    'lobby.step2.title': 'আপনার শর্ত বেছে নিন',
-    'lobby.step2.text': 'কোনো তথ্য দেখান, লুকান, অথবা কার সঙ্গে দেখা হবে তা ফিল্টার করুন।',
-    'lobby.step3.title': 'কথা বলুন, তারপর মিলিয়ে যান',
-    'lobby.step3.text': 'যখন খুশি পরের জন, শেষ, বা রিপোর্ট করুন।',
+        'World বা Bangladesh বেছে নিন, লিঙ্গ ও বয়স এড়িয়ে যান বা সংরক্ষণ করুন, Public বা Private বেছে নিন, তারপর Random বা Filter-এ যান। যেকোনো একজন চলে গেলেই সব শেষ — কোনো নাম নেই, ইতিহাস নেই।',
+    'lobby.step1.title': 'World বা Bangladesh',
+    'lobby.step1.text': 'দুটি আলাদা পুল — শুধু নিজের মোডের মানুষের সঙ্গেই দেখা হবে।',
+    'lobby.step2.title': 'Skip, অথবা Save + Public/Private',
+    'lobby.step2.text': 'প্রাইভেট তথ্য এই ব্রাউজারের বাইরে কখনোই যায় না।',
+    'lobby.step3.title': 'Random বা Filter',
+    'lobby.step3.text': 'সবচেয়ে দ্রুত ম্যাচ, অথবা কার সঙ্গে দেখা হবে নিজে বেছে নিন।',
 
     'searching.heading': 'আপনার অপরিচিতকে খোঁজা হচ্ছে…',
     'searching.body':
@@ -445,7 +531,7 @@ const bn: Record<string, string> = {
     'error.http': 'কিছু একটা ভুল হয়েছে (HTTP {status})। অনুগ্রহ করে আবার চেষ্টা করুন।',
 
     'footer.line': '{name} — প্রাপ্তবয়স্কদের জন্য বেনামি টেক্সট চ্যাট। অ্যাকাউন্ট নেই, নাম নেই, চ্যাটের ইতিহাস নেই।',
-    'footer.browser': 'আপনার প্রোফাইল, ফিল্টার, আগ্রহ ও সেটিংস শুধু এই ব্রাউজারেই থাকে।',
+    'footer.browser': 'আপনার প্রোফাইল, ফিল্টার, আগ্রহ, মোড ও সেটিংস শুধু এই ব্রাউজারেই থাকে।',
 };
 
 const dictionaries: Record<Language, Record<string, string>> = { en, bn };

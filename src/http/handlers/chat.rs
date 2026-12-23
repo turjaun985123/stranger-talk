@@ -10,7 +10,7 @@ use laravel::prelude::*;
 use serde_json::Value;
 
 use crate::chat::matching::{
-    Filters, Gender, JoinRequest, ShownProfile, ValidationError, validate_join, validate_message,
+    Filters, Gender, JoinRequest, Mode, ShownProfile, StartStyle, ValidationError, validate_join, validate_message,
 };
 use crate::chat::store::{ChatError, ChatStore, ReportReason};
 
@@ -18,6 +18,10 @@ use crate::chat::store::{ChatError, ChatStore, ReportReason};
 #[validate(anyone)]
 pub struct JoinInput {
     pub adult_confirmed: bool,
+    #[validate(one_of(["world", "bangladesh"]))]
+    pub mode: String,
+    #[validate(one_of(["random", "filter"]))]
+    pub start_style: String,
     #[validate(one_of(["female", "male", "nonbinary", "other"]))]
     pub shown_gender: Option<String>,
     #[validate(min_value(18), max_value(99))]
@@ -41,6 +45,10 @@ pub struct JoinInput {
 pub struct SearchInput {
     pub token: String,
     pub adult_confirmed: bool,
+    #[validate(one_of(["world", "bangladesh"]))]
+    pub mode: String,
+    #[validate(one_of(["random", "filter"]))]
+    pub start_style: String,
     #[validate(one_of(["female", "male", "nonbinary", "other"]))]
     pub shown_gender: Option<String>,
     #[validate(min_value(18), max_value(99))]
@@ -119,20 +127,21 @@ fn shown_profile(
 
 fn join_request(
     adult_confirmed: bool,
+    mode: &str,
+    start_style: &str,
     shown: ShownProfile,
     shown_interests: &[String],
-    filter_gender: &Option<String>,
-    age_min: u8,
-    age_max: u8,
+    filters: Filters,
 ) -> Result<JoinRequest, ChatError> {
+    // The one_of input validation already rejects unknown values; these
+    // parses are the typed boundary and fall back to the safest defaults
+    // (World pool, own filters honored) if they ever disagree.
     Ok(validate_join(
         adult_confirmed,
+        Mode::parse(mode).unwrap_or(Mode::World),
+        StartStyle::parse(start_style).unwrap_or(StartStyle::Filter),
         shown,
-        Filters {
-            gender: parse_gender(filter_gender),
-            age_min,
-            age_max,
-        },
+        filters,
         shown_interests,
     )?)
 }
@@ -154,11 +163,15 @@ pub async fn join(store: Inject<ChatStore>, Valid(input): Valid<JoinInput>) -> l
     .and_then(|shown| {
         join_request(
             input.adult_confirmed,
+            &input.mode,
+            &input.start_style,
             shown,
             &input.shown_interests,
-            &input.filter_gender,
-            input.age_min,
-            input.age_max,
+            Filters {
+                gender: parse_gender(&input.filter_gender),
+                age_min: input.age_min,
+                age_max: input.age_max,
+            },
         )
     });
     match request {
@@ -181,11 +194,15 @@ pub async fn search(
     .and_then(|shown| {
         join_request(
             input.adult_confirmed,
+            &input.mode,
+            &input.start_style,
             shown,
             &input.shown_interests,
-            &input.filter_gender,
-            input.age_min,
-            input.age_max,
+            Filters {
+                gender: parse_gender(&input.filter_gender),
+                age_min: input.age_min,
+                age_max: input.age_max,
+            },
         )
     });
     match request {
