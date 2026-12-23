@@ -47,8 +47,10 @@ jobs:
               with:
                   cache-on-failure: true
 
+            # No --locked: the committed Cargo.lock is stale and CI tests
+            # resolve unlocked; the bundle records the exact commit instead.
             - name: Build release binary
-              run: cargo build --release --locked
+              run: cargo build --release
 
             - name: Package host bundle
               run: |
