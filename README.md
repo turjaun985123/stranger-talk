@@ -1,13 +1,19 @@
 # StrangerTalk
 
 Anonymous text chat with a stranger. **No login, no register, no account.**
-You may optionally save a gender and age in your own browser, choose whether
-each one is shown, and filter who you want to talk to by gender and age
-range. Adults only (18+).
+You may optionally save a gender, age, and up to five interests in your own
+browser, choose whether each one is shown, and filter who you want to talk
+to by gender and age range. Adults only (18+). English and Bangla UI,
+dark and light themes.
 
-> **Status: unverified until CI is green on the exact commit.** Wave 1
-> (text chat) is written; nothing here is claimed working until GitHub
-> Actions passes and a real two-browser chat is tried by a human.
+> **Status:** Wave 1 is on `main`, CI green (run 51340754366, both jobs,
+> 28 tests passed). Wave 2 (polish + more features: interests matching,
+> live counts, searching timer with relax suggestions, icebreakers, emoji,
+> timestamps, match alerts, age display modes, themes, EN/BN, clear-all,
+> personal-info send warning, report reasons, PWA identity) lives on the
+> `wave-2-polish` branch and is **unverified until its own CI is green**;
+> merging it to `main` is the owner's gate. A real two-browser chat and
+> the design verdict remain human checks either way.
 
 ## Versions
 
@@ -24,19 +30,32 @@ verification in this project. GitHub Actions CI is the only judge.
 
 ## Privacy model
 
-- **Profile lives in your browser only.** Gender, age, and the two
-  "show" toggles are saved in `localStorage`
+- **Profile lives in your browser only.** Gender, age, age display mode,
+  and the show toggles are saved in `localStorage`
   (`strangertalk:profile:v1`) only when you press *Save in this browser*,
   and *Clear saved profile* removes them immediately, any time. Filters
-  are kept separately (`strangertalk:filters:v1`).
+  (`strangertalk:filters:v1`), interests (`strangertalk:interests:v1`),
+  and settings — theme, language, match alerts —
+  (`strangertalk:settings:v1`) are kept separately.
+  *Clear all my browser data* in Settings removes all four keys (plus the
+  session-only 18+ confirmation) in one action.
 - **Hidden means never sent.** A field you chose not to show is not sent
   to the server at all — the server cannot leak what it never received.
-  Only shown fields travel, ephemerally, for matching and display.
+  Only shown fields travel, ephemerally, for matching and display. The
+  same law covers interests: with the share toggle off (the default),
+  your tags never leave the browser and matching ignores them.
+- **Age range mode sends only the bucket.** Showing your age as a range
+  (e.g. 25–29) sends just that bucket; your exact age stays in the
+  browser. Matching is conservative: a bucket only satisfies an age
+  filter when the whole bucket lies inside it.
 - **Nothing is stored server-side.** There is no database, no user table,
   no chat log. Sessions, rooms, and messages exist only in server memory
-  and vanish on restart or disconnect. Reports are counted as a bare
-  number, without chat content or profile data.
-- Your partner sees shown gender/age as chips, or "Not shared".
+  and vanish on restart or disconnect. Reports are counted by reason
+  category only, without chat content or profile data. The live
+  online/waiting counts are bare aggregates.
+- Your partner sees shown gender/age as chips (exact age, an age range,
+  or "Not shared") and only the interests you have **in common** — never
+  your full tag list.
 
 ## Matching rules
 
@@ -47,6 +66,16 @@ verification in this project. GitHub Actions CI is the only judge.
   or an age range narrower than 18–99, only matches people who chose to
   show that detail. "Anyone" / full range matches anyone.
 - Longest-waiting compatible stranger first. No self-matching.
+- **Interests are a preference, never a filter.** If both sides shared
+  interests, matching prefers a compatible stranger who shares at least
+  one. To avoid starving anyone, that preference holds for at most
+  **15 seconds** of waiting on either side; after that, the
+  longest-waiting compatible stranger wins regardless of interests.
+  Gender/age filters stay hard rules throughout. While searching, the
+  client polls every few seconds (which also refreshes the live counts)
+  so the fallback can take effect; after ~25 seconds it offers one-tap
+  relax suggestions (widen age, anyone for gender) — filters are never
+  changed automatically.
 - **Next stranger** and **Report** end the chat and block re-pairing with
   that partner for the rest of your browser session. End/disconnect also
   record the exclusion.
@@ -60,8 +89,14 @@ verification in this project. GitHub Actions CI is the only judge.
   links are rendered as inert text, never as trusted clickable content.
 - Rate limits on join/search/message/typing/report, small payload caps,
   server-side validation of every input.
-- Don't share personal information with strangers. Leave or report any
-  time; reporting ends the chat immediately.
+- Don't share personal information with strangers. A client-side check
+  warns once before sending anything that looks like a phone number,
+  email, or social handle (you can edit or send anyway; nothing is
+  logged). Leave or report any time; reporting — with a reason category:
+  spam, harassment, sexual content, underage concern, or other — ends
+  the chat immediately.
+- Shared icebreaker prompts are curated and never ask for personal
+  information; either side can request one, with a 20-second cooldown.
 
 ## Architecture
 
@@ -73,7 +108,12 @@ verification in this project. GitHub Actions CI is the only judge.
 - `src/http/handlers/chat.rs` — guest JSON API under `/api/chat/...`.
   A session is an unguessable id plus a secret token returned once at
   join; there are no accounts or cookies identifying a person.
-- `resources/js/pages/Home.tsx` — the single-page experience.
+- `resources/js/pages/Home.tsx` — the single-page experience;
+  `resources/js/i18n.ts` — EN/BN UI dictionary (chat messages are never
+  translated; icebreaker prompts are translated by stable prompt id so
+  both sides see the same question).
+- `public/manifest.webmanifest` + icons — installable PWA identity;
+  OpenGraph/theme meta in `resources/views/app.html`.
 
 ### Transport: SSE + POST (and why not Reverb)
 
@@ -110,7 +150,12 @@ Deploy as one process behind HTTPS. `APP_DEBUG=false` in production.
 
 ## Roadmap
 
-1. Wave 1 (this): text chat, optional browser-only profile, gender/age
-   filters, next/end/report. **Unverified until CI + human check.**
-2. Later, on the owner's word: voice/video chat (WebRTC), then scaling
-   state beyond one process if real usage demands it.
+1. Wave 1 (on `main`, CI green run 51340754366): text chat, optional
+   browser-only profile, gender/age filters, next/end/report.
+2. Wave 2 (branch `wave-2-polish`, merge is the owner's gate): interests
+   matching with 15s fallback, live counts, searching timer + relax
+   suggestions, icebreakers, emoji/timestamps/match alerts, age display
+   exact/range/hidden, dark/light theme, EN/BN UI, clear-all browser
+   data, personal-info send warning, report reasons, logo/PWA/SEO.
+3. Later, on the owner's word: deployment, voice/video chat (WebRTC),
+   then scaling state beyond one process if real usage demands it.

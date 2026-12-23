@@ -1,7 +1,7 @@
 //! Ephemeral in-memory chat state. Nothing here is persisted: sessions,
 //! rooms, and messages live only for the life of the process, and a restart
-//! forgets every conversation. Reports are counted, never stored with
-//! content or profile data.
+//! forgets every conversation. Reports are counted by category, never
+//! stored with content or profile data.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
@@ -10,19 +10,42 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::matching::{JoinRequest, ShownProfile, ValidationError, Waiting, find_match};
+use super::matching::{JoinRequest, ShownProfile, ValidationError, Waiting, common_interests, find_match};
 
 const SESSION_IDLE_TTL: Duration = Duration::from_secs(10 * 60);
 const SEARCH_TTL: Duration = Duration::from_secs(10 * 60);
 const MESSAGE_LIMIT: usize = 30;
 const MESSAGE_WINDOW: Duration = Duration::from_secs(60);
 const TYPING_INTERVAL: Duration = Duration::from_millis(1500);
+const ICEBREAKER_COOLDOWN: Duration = Duration::from_secs(20);
+
+/// Curated icebreaker prompts: respectful, and none asks for personal
+/// information. Ids are `prompt-{position}` and must stay stable, so only
+/// ever append to this list.
+const ICEBREAKERS: &[&str] = &[
+    "What's a small thing that made you smile recently?",
+    "If you could instantly learn one skill, what would it be?",
+    "What's the best meal you've had lately?",
+    "Beach holiday or mountain trip — which would you pick?",
+    "What's a song you never get tired of?",
+    "If you had a free afternoon with no plans, how would you spend it?",
+    "What's the most interesting thing you've learned this year?",
+    "Coffee, tea, or something else to start the day?",
+    "What's a movie or show you'd happily watch again?",
+    "If you could visit any city tomorrow, where would you go?",
+    "What's a hobby you'd love to try someday?",
+    "Sunrise or sunset — which do you prefer, and why?",
+    "What's the kindest thing a stranger has done for you?",
+    "If animals could talk, which would be the funniest to chat with?",
+    "What's a simple pleasure you think everyone should try?",
+    "Would you rather explore space or the deep ocean?",
+];
 
 #[derive(Debug)]
 pub enum ChatError {
     Unauthorized,
     Conflict(&'static str),
-    TooManyRequests,
+    TooManyRequests(&'static str),
     Validation(ValidationError),
 }
 
@@ -31,7 +54,7 @@ impl ChatError {
         match self {
             ChatError::Unauthorized => 401,
             ChatError::Conflict(_) => 409,
-            ChatError::TooManyRequests => 429,
+            ChatError::TooManyRequests(_) => 429,
             ChatError::Validation(_) => 422,
         }
     }
@@ -39,8 +62,7 @@ impl ChatError {
     pub fn message(&self) -> String {
         match self {
             ChatError::Unauthorized => "Unknown or expired chat session.".to_owned(),
-            ChatError::Conflict(message) => (*message).to_owned(),
-            ChatError::TooManyRequests => "Too many messages. Slow down a little.".to_owned(),
+            ChatError::Conflict(message) | ChatError::TooManyRequests(message) => (*message).to_owned(),
             ChatError::Validation(error) => error.to_string(),
         }
     }
@@ -49,6 +71,30 @@ impl ChatError {
 impl From<ValidationError> for ChatError {
     fn from(error: ValidationError) -> Self {
         ChatError::Validation(error)
+    }
+}
+
+/// Why a partner was reported. Counted in memory only; the report itself
+/// stores no content or profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReportReason {
+    Spam,
+    Harassment,
+    SexualContent,
+    UnderageConcern,
+    Other,
+}
+
+impl ReportReason {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "spam" => Some(ReportReason::Spam),
+            "harassment" => Some(ReportReason::Harassment),
+            "sexual_content" => Some(ReportReason::SexualContent),
+            "underage_concern" => Some(ReportReason::UnderageConcern),
+            "other" => Some(ReportReason::Other),
+            _ => None,
+        }
     }
 }
 
@@ -72,11 +118,19 @@ struct Session {
     events: Option<mpsc::UnboundedSender<Value>>,
     message_times: VecDeque<Instant>,
     last_typing: Option<Instant>,
+    last_icebreaker: Option<Instant>,
 }
 
 impl Session {
     fn shown(&self) -> ShownProfile {
-        self.request.map(|request| request.shown).unwrap_or_default()
+        self.request.as_ref().map(|request| request.shown).unwrap_or_default()
+    }
+
+    fn interests(&self) -> &[String] {
+        match &self.request {
+            Some(request) => &request.interests,
+            None => &[],
+        }
     }
 
     fn send(&self, event: Value) {
@@ -91,6 +145,9 @@ struct Inner {
     sessions: HashMap<String, Session>,
     next_seq: u64,
     report_count: u64,
+    // Counted for moderation visibility; only read back in tests for now.
+    #[allow(dead_code)]
+    report_counts: HashMap<ReportReason, u64>,
 }
 
 pub struct ChatStore {
@@ -133,6 +190,7 @@ impl ChatStore {
                 events: None,
                 message_times: VecDeque::new(),
                 last_typing: None,
+                last_icebreaker: None,
             },
         );
         let outcome = start_search(&mut inner, &id);
@@ -141,6 +199,7 @@ impl ChatStore {
             "token": token,
             "state": outcome.state,
             "partner": outcome.partner,
+            "counts": counts_json(&inner),
         })
     }
 
@@ -156,7 +215,48 @@ impl ChatStore {
         }
         session.request = Some(request);
         let outcome = start_search(&mut inner, id);
-        Ok(json!({ "state": outcome.state, "partner": outcome.partner }))
+        Ok(json!({
+            "state": outcome.state,
+            "partner": outcome.partner,
+            "counts": counts_json(&inner),
+        }))
+    }
+
+    /// Current state for a session, with fresh counts. While searching,
+    /// this re-attempts matching with the real elapsed wait, which is what
+    /// lets the interest-fallback window expire; the original queue
+    /// position and search start are preserved when still unmatched.
+    pub fn poll(&self, id: &str, token: &str) -> Result<Value, ChatError> {
+        let mut inner = self.lock();
+        sweep(&mut inner);
+        let (state, waited) = {
+            let session = authorize(&mut inner, id, token)?;
+            let waited = session
+                .searching_since
+                .map_or(Duration::ZERO, |since| Instant::now().duration_since(since));
+            (session.state.clone(), waited)
+        };
+        let (state, partner) = match state {
+            State::Searching => match attempt_match(&mut inner, id, waited) {
+                Some(partner) => ("matched", Some(partner)),
+                None => ("searching", None),
+            },
+            State::Matched { partner_id } => ("matched", partner_json_for(&inner, id, &partner_id)),
+            State::Idle => ("idle", None),
+        };
+        Ok(json!({
+            "state": state,
+            "partner": partner,
+            "counts": counts_json(&inner),
+        }))
+    }
+
+    /// Aggregate presence only: how many people are here and how many are
+    /// waiting for a partner. No session or profile data.
+    pub fn counts(&self) -> Value {
+        let mut inner = self.lock();
+        sweep(&mut inner);
+        counts_json(&inner)
     }
 
     pub fn cancel_search(&self, id: &str, token: &str) -> Result<Value, ChatError> {
@@ -186,7 +286,7 @@ impl ChatStore {
                 session.message_times.pop_front();
             }
             if session.message_times.len() >= MESSAGE_LIMIT {
-                return Err(ChatError::TooManyRequests);
+                return Err(ChatError::TooManyRequests("Too many messages. Slow down a little."));
             }
             session.message_times.push_back(now);
             partner_id
@@ -220,6 +320,44 @@ impl ChatStore {
         Ok(json!({ "state": "matched" }))
     }
 
+    /// Send a shared icebreaker prompt to the room. The requester renders
+    /// it from this response; the partner receives it over SSE. Either
+    /// side requesting starts the cooldown for both.
+    pub fn icebreaker(&self, id: &str, token: &str) -> Result<Value, ChatError> {
+        let mut inner = self.lock();
+        let partner_id = {
+            let session = authorize(&mut inner, id, token)?;
+            let State::Matched { partner_id } = &session.state else {
+                return Err(ChatError::Conflict("You are not in a chat."));
+            };
+            if session
+                .last_icebreaker
+                .is_some_and(|last| Instant::now().duration_since(last) < ICEBREAKER_COOLDOWN)
+            {
+                return Err(ChatError::TooManyRequests(
+                    "Icebreakers are cooling down. Wait a few seconds and try again.",
+                ));
+            }
+            partner_id.clone()
+        };
+        let index = uuid::Uuid::new_v4().as_bytes()[0] as usize % ICEBREAKERS.len();
+        let prompt_id = format!("prompt-{}", index + 1);
+        let prompt = ICEBREAKERS[index];
+        let now = Instant::now();
+        if let Some(me) = inner.sessions.get_mut(id) {
+            me.last_icebreaker = Some(now);
+        }
+        if let Some(partner) = inner.sessions.get_mut(&partner_id) {
+            partner.last_icebreaker = Some(now);
+            partner.send(json!({
+                "type": "icebreaker",
+                "prompt_id": prompt_id,
+                "prompt": prompt,
+            }));
+        }
+        Ok(json!({ "prompt_id": prompt_id, "prompt": prompt }))
+    }
+
     /// Leave the current partner and immediately search for the next one.
     pub fn next(&self, id: &str, token: &str) -> Result<Value, ChatError> {
         let mut inner = self.lock();
@@ -231,11 +369,14 @@ impl ChatStore {
     }
 
     /// End the chat, block re-pairing with this partner for the session, and
-    /// count the report. No chat content or profile is stored.
-    pub fn report(&self, id: &str, token: &str) -> Result<Value, ChatError> {
+    /// count the report by category. No chat content or profile is stored.
+    pub fn report(&self, id: &str, token: &str, reason: Option<ReportReason>) -> Result<Value, ChatError> {
         let mut inner = self.lock();
         authorize(&mut inner, id, token)?;
         inner.report_count += 1;
+        if let Some(reason) = reason {
+            *inner.report_counts.entry(reason).or_insert(0) += 1;
+        }
         end_room(&mut inner, id, "left");
         Ok(json!({ "state": "idle", "reported": true }))
     }
@@ -268,22 +409,18 @@ impl ChatStore {
         let mut inner = self.lock();
         sweep(&mut inner);
         let (sender, receiver) = mpsc::unbounded_channel();
-        let (generation, state, partner_id) = {
+        let (generation, state) = {
             let session = authorize(&mut inner, id, token)?;
             session.connection_generation += 1;
             session.connected = true;
             session.last_seen = Instant::now();
             session.events = Some(sender);
-            let partner_id = match &session.state {
-                State::Matched { partner_id } => Some(partner_id.clone()),
-                _ => None,
-            };
-            (session.connection_generation, session.state.clone(), partner_id)
+            (session.connection_generation, session.state.clone())
         };
-        let partner = partner_id
-            .as_deref()
-            .and_then(|partner_id| inner.sessions.get(partner_id))
-            .map(|partner| shown_json(partner.shown()));
+        let partner = match &state {
+            State::Matched { partner_id } => partner_json_for(&inner, id, partner_id),
+            _ => None,
+        };
         let state_event = json!({
             "type": "state",
             "state": state_name(&state),
@@ -316,6 +453,11 @@ impl ChatStore {
         }
     }
 
+    #[cfg(test)]
+    fn report_count_for(&self, reason: ReportReason) -> u64 {
+        self.lock().report_counts.get(&reason).copied().unwrap_or(0)
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -344,92 +486,117 @@ fn state_name(state: &State) -> &'static str {
     }
 }
 
-fn shown_json(shown: ShownProfile) -> Value {
+/// `online` counts everyone connected, searching, or matched; `waiting`
+/// counts only those still searching.
+fn counts_json(inner: &Inner) -> Value {
+    let online = inner
+        .sessions
+        .values()
+        .filter(|session| session.connected || session.state != State::Idle)
+        .count();
+    let waiting = inner
+        .sessions
+        .values()
+        .filter(|session| session.state == State::Searching)
+        .count();
+    json!({ "online": online, "waiting": waiting })
+}
+
+/// What one side may see of the other: shown profile fields plus the
+/// interests they have in common, never the partner's full list.
+fn partner_json(shown: ShownProfile, common: Vec<String>) -> Value {
     json!({
         "gender": shown.gender.map(|gender| gender.label()),
         "age": shown.age,
+        "age_range": shown.age_range.map(|(bucket_min, bucket_max)| json!([bucket_min, bucket_max])),
+        "common_interests": common,
     })
 }
 
-/// Put `id` into the waiting pool and pair it with the longest-waiting
-/// compatible stranger, if one is already there.
+fn partner_json_for(inner: &Inner, id: &str, partner_id: &str) -> Option<Value> {
+    let me = inner.sessions.get(id)?;
+    let partner = inner.sessions.get(partner_id)?;
+    Some(partner_json(
+        partner.shown(),
+        common_interests(me.interests(), partner.interests()),
+    ))
+}
+
+/// Begin a fresh search for `id`: new queue position, wait clock reset,
+/// then one matching attempt as a newcomer who has waited no time yet.
 fn start_search(inner: &mut Inner, id: &str) -> SearchOutcome {
-    let Some(me) = inner.sessions.get(id) else {
-        return SearchOutcome {
-            state: "idle",
-            partner: None,
-        };
-    };
-    let Some(request) = me.request else {
-        return SearchOutcome {
-            state: "idle",
-            partner: None,
-        };
-    };
     inner.next_seq += 1;
     let seq = inner.next_seq;
+    if let Some(me) = inner.sessions.get_mut(id) {
+        me.joined_seq = seq;
+        me.state = State::Searching;
+        me.searching_since = Some(Instant::now());
+    }
+    match attempt_match(inner, id, Duration::ZERO) {
+        Some(partner) => SearchOutcome {
+            state: "matched",
+            partner: Some(partner),
+        },
+        None => SearchOutcome {
+            state: "searching",
+            partner: None,
+        },
+    }
+}
+
+/// Try to pair `id` with a waiting stranger, given how long `id` has
+/// already waited in this search. On a match both sides become matched and
+/// the partner is notified over SSE; returns the partner JSON for `id`.
+/// When nobody fits, `id`'s state, queue position, and search start are
+/// left exactly as they were.
+fn attempt_match(inner: &mut Inner, id: &str, waited: Duration) -> Option<Value> {
+    let me = inner.sessions.get(id)?;
+    let request = me.request.clone()?;
     let newcomer = Waiting {
         id: id.to_owned(),
         request,
-        joined_seq: seq,
+        joined_seq: me.joined_seq,
+        waited,
         excluded: me.excluded.clone(),
     };
+    let now = Instant::now();
     let waiting: Vec<Waiting> = inner
         .sessions
         .iter()
         .filter(|(other_id, session)| other_id.as_str() != id && session.state == State::Searching)
         .filter_map(|(other_id, session)| {
-            session.request.map(|request| Waiting {
+            session.request.clone().map(|request| Waiting {
                 id: other_id.clone(),
                 request,
                 joined_seq: session.joined_seq,
+                waited: session
+                    .searching_since
+                    .map_or(Duration::ZERO, |since| now.duration_since(since)),
                 excluded: session.excluded.clone(),
             })
         })
         .collect();
 
-    match find_match(&waiting, &newcomer).map(|index| waiting[index].id.clone()) {
-        Some(partner_id) => {
-            let partner_shown = inner
-                .sessions
-                .get(&partner_id)
-                .map(|partner| partner.shown())
-                .unwrap_or_default();
-            let my_shown = request.shown;
-            if let Some(partner) = inner.sessions.get_mut(&partner_id) {
-                partner.state = State::Matched {
-                    partner_id: id.to_owned(),
-                };
-                partner.searching_since = None;
-                partner.send(json!({
-                    "type": "matched",
-                    "partner": shown_json(my_shown),
-                }));
-            }
-            if let Some(me) = inner.sessions.get_mut(id) {
-                me.state = State::Matched {
-                    partner_id: partner_id.clone(),
-                };
-                me.joined_seq = seq;
-                me.searching_since = None;
-            }
-            SearchOutcome {
-                state: "matched",
-                partner: Some(shown_json(partner_shown)),
-            }
-        }
-        None => {
-            if let Some(me) = inner.sessions.get_mut(id) {
-                me.state = State::Searching;
-                me.joined_seq = seq;
-                me.searching_since = Some(Instant::now());
-            }
-            SearchOutcome {
-                state: "searching",
-                partner: None,
-            }
-        }
+    let partner_id = waiting[find_match(&waiting, &newcomer)?].id.clone();
+    let partner_for_me = partner_json_for(inner, id, &partner_id);
+    let me_for_partner = partner_json_for(inner, &partner_id, id);
+    if let Some(partner) = inner.sessions.get_mut(&partner_id) {
+        partner.state = State::Matched {
+            partner_id: id.to_owned(),
+        };
+        partner.searching_since = None;
+        partner.last_icebreaker = None;
+        partner.send(json!({
+            "type": "matched",
+            "partner": me_for_partner,
+        }));
     }
+    if let Some(me) = inner.sessions.get_mut(id) {
+        me.state = State::Matched { partner_id };
+        me.searching_since = None;
+        me.last_icebreaker = None;
+    }
+    partner_for_me
 }
 
 /// End any room `id` is in: both sides go idle, record each other as
@@ -441,6 +608,7 @@ fn end_room(inner: &mut Inner, id: &str, reason: &str) {
     };
     if let Some(me) = inner.sessions.get_mut(id) {
         me.state = State::Idle;
+        me.last_icebreaker = None;
         me.excluded.insert(partner_id.clone());
     }
     if let Some(partner) = inner.sessions.get_mut(&partner_id) {
@@ -451,6 +619,7 @@ fn end_room(inner: &mut Inner, id: &str, reason: &str) {
         {
             partner.state = State::Idle;
         }
+        partner.last_icebreaker = None;
         partner.excluded.insert(id.to_owned());
         partner.send(json!({ "type": "partner_left", "reason": reason }));
     }
@@ -488,11 +657,20 @@ mod tests {
     use crate::chat::matching::{Filters, Gender, ShownProfile, validate_join};
 
     fn request() -> JoinRequest {
-        validate_join(true, ShownProfile::default(), Filters::default()).unwrap()
+        validate_join(true, ShownProfile::default(), Filters::default(), &[]).unwrap()
+    }
+
+    fn request_with(shown: ShownProfile, interests: &[&str]) -> JoinRequest {
+        let raw: Vec<String> = interests.iter().map(|tag| (*tag).to_owned()).collect();
+        validate_join(true, shown, Filters::default(), &raw).unwrap()
     }
 
     fn join(store: &ChatStore) -> (String, String, Value) {
-        let outcome = store.join(request());
+        join_with(store, request())
+    }
+
+    fn join_with(store: &ChatStore, request: JoinRequest) -> (String, String, Value) {
+        let outcome = store.join(request);
         (
             outcome["session_id"].as_str().unwrap().to_owned(),
             outcome["token"].as_str().unwrap().to_owned(),
@@ -517,14 +695,18 @@ mod tests {
             ShownProfile {
                 gender: Some(Gender::Female),
                 age: None,
+                age_range: None,
             },
             Filters::default(),
+            &[],
         )
         .unwrap();
         store.join(shown);
         let (_, _, second) = join(&store);
         assert_eq!(second["partner"]["gender"], "Female");
         assert!(second["partner"]["age"].is_null());
+        assert!(second["partner"]["age_range"].is_null());
+        assert_eq!(second["partner"]["common_interests"], json!([]));
     }
 
     #[test]
@@ -555,7 +737,7 @@ mod tests {
         let store = ChatStore::new();
         let (a_id, a_token, _) = join(&store);
         let (b_id, b_token, _) = join(&store);
-        let outcome = store.report(&a_id, &a_token).unwrap();
+        let outcome = store.report(&a_id, &a_token, None).unwrap();
         assert_eq!(outcome["state"], "idle");
         store.search(&a_id, &a_token, request()).unwrap();
         let outcome = store.search(&b_id, &b_token, request()).unwrap();
@@ -586,5 +768,126 @@ mod tests {
         store.disconnect(&a_id, a_generation);
         let event = b_events.try_recv().unwrap();
         assert_eq!(event["type"], "partner_left");
+    }
+
+    #[test]
+    fn counts_track_online_and_waiting_through_a_match() {
+        let store = ChatStore::new();
+        assert_eq!(store.counts(), json!({ "online": 0, "waiting": 0 }));
+        let (_, _, first) = join(&store);
+        assert_eq!(first["counts"], json!({ "online": 1, "waiting": 1 }));
+        let (_, _, second) = join(&store);
+        assert_eq!(second["state"], "matched");
+        assert_eq!(second["counts"], json!({ "online": 2, "waiting": 0 }));
+        assert_eq!(store.counts(), json!({ "online": 2, "waiting": 0 }));
+    }
+
+    #[test]
+    fn partner_sees_common_interests_and_age_bucket_only() {
+        let store = ChatStore::new();
+        let shown = ShownProfile {
+            gender: None,
+            age: None,
+            age_range: Some((25, 34)),
+        };
+        let (a_id, a_token, _) = join_with(&store, request_with(shown, &["music", "chess"]));
+        let (_, _, second) = join_with(&store, request_with(ShownProfile::default(), &["music", "art"]));
+        assert_eq!(second["state"], "matched");
+        // Only the shared tag is revealed, never the partner's full list,
+        // and the bucket replaces the exact age.
+        assert_eq!(second["partner"]["common_interests"], json!(["music"]));
+        assert_eq!(second["partner"]["age_range"], json!([25, 34]));
+        assert!(second["partner"]["age"].is_null());
+        // The other side sees the same intersection via poll.
+        let polled = store.poll(&a_id, &a_token).unwrap();
+        assert_eq!(polled["state"], "matched");
+        assert_eq!(polled["partner"]["common_interests"], json!(["music"]));
+        assert_eq!(polled["counts"], json!({ "online": 2, "waiting": 0 }));
+    }
+
+    #[test]
+    fn poll_matches_after_the_interest_fallback_window() {
+        let store = ChatStore::new();
+        let (a_id, _, first) = join_with(&store, request_with(ShownProfile::default(), &["chess"]));
+        assert_eq!(first["state"], "searching");
+        let (b_id, b_token, second) = join_with(&store, request_with(ShownProfile::default(), &["music"]));
+        // No common interest and both just started waiting: held back.
+        assert_eq!(second["state"], "searching");
+        assert_eq!(second["counts"], json!({ "online": 2, "waiting": 2 }));
+
+        let (seq_before, since_before) = {
+            let inner = store.lock();
+            let session = inner.sessions.get(&b_id).unwrap();
+            (session.joined_seq, session.searching_since)
+        };
+        let polled = store.poll(&b_id, &b_token).unwrap();
+        assert_eq!(polled["state"], "searching");
+        assert!(polled["partner"].is_null());
+        // An unmatched poll keeps the original queue position and clock.
+        let inner = store.lock();
+        let session = inner.sessions.get(&b_id).unwrap();
+        assert_eq!(session.joined_seq, seq_before);
+        assert_eq!(session.searching_since, since_before);
+        drop(inner);
+
+        // Once either side has waited out the fallback window, poll pairs
+        // them despite having no interest in common.
+        {
+            let mut inner = store.lock();
+            let session = inner.sessions.get_mut(&a_id).unwrap();
+            session.searching_since = Instant::now().checked_sub(Duration::from_secs(16));
+        }
+        let polled = store.poll(&b_id, &b_token).unwrap();
+        assert_eq!(polled["state"], "matched");
+        assert_eq!(polled["partner"]["common_interests"], json!([]));
+        assert_eq!(polled["counts"], json!({ "online": 2, "waiting": 0 }));
+    }
+
+    #[test]
+    fn icebreaker_reaches_the_partner_only_and_cools_down_for_both() {
+        let store = ChatStore::new();
+        let (a_id, a_token, _) = join(&store);
+        let (b_id, b_token, _) = join(&store);
+        let (mut a_events, _, _) = store.subscribe(&a_id, &a_token).unwrap();
+        let (mut b_events, _, _) = store.subscribe(&b_id, &b_token).unwrap();
+
+        let outcome = store.icebreaker(&a_id, &a_token).unwrap();
+        let prompt_id = outcome["prompt_id"].as_str().unwrap().to_owned();
+        assert!(prompt_id.starts_with("prompt-"));
+        assert!(!outcome["prompt"].as_str().unwrap().is_empty());
+        let event = b_events.try_recv().unwrap();
+        assert_eq!(event["type"], "icebreaker");
+        assert_eq!(event["prompt_id"], prompt_id);
+        assert_eq!(event["prompt"], outcome["prompt"]);
+        // The requester renders from the response, not from an SSE event.
+        assert!(a_events.try_recv().is_err());
+
+        // The cooldown binds both sides of the room.
+        assert!(matches!(
+            store.icebreaker(&b_id, &b_token),
+            Err(ChatError::TooManyRequests(_))
+        ));
+        assert!(matches!(
+            store.icebreaker(&a_id, &a_token),
+            Err(ChatError::TooManyRequests(_))
+        ));
+    }
+
+    #[test]
+    fn icebreaker_requires_a_match() {
+        let store = ChatStore::new();
+        let (id, token, outcome) = join(&store);
+        assert_eq!(outcome["state"], "searching");
+        assert!(matches!(store.icebreaker(&id, &token), Err(ChatError::Conflict(_))));
+    }
+
+    #[test]
+    fn report_reason_is_counted_by_category() {
+        let store = ChatStore::new();
+        let (a_id, a_token, _) = join(&store);
+        let _ = join(&store);
+        store.report(&a_id, &a_token, Some(ReportReason::Spam)).unwrap();
+        assert_eq!(store.report_count_for(ReportReason::Spam), 1);
+        assert_eq!(store.report_count_for(ReportReason::Harassment), 0);
     }
 }

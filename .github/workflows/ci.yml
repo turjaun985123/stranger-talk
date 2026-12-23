@@ -24,8 +24,13 @@ jobs:
         steps:
             - uses: actions/checkout@v7
 
-            - uses: dtolnay/rust-toolchain@1.100.1
+            # Pin via the toolchain input, not the @rev: dtolnay/rust-toolchain
+            # pre-creates branches for future Rust versions, and Dependabot
+            # proposed one (1.120.0) before that Rust release existed.
+            # Upstream docs: explicit toolchain input pairs with @master.
+            - uses: dtolnay/rust-toolchain@master
               with:
+                  toolchain: 1.100.1
                   components: rustfmt, clippy
 
             - name: Check formatting
