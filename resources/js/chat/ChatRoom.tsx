@@ -1,0 +1,417 @@
+import { useEffect, useRef, useState } from 'react';
+
+import type { TranslateVars } from '../i18n';
+import {
+    EMOJI_CHOICES,
+    MAX_MESSAGE_LENGTH,
+    REPORT_REASONS,
+    containsPersonalInfo,
+    formatClock,
+    isGenderValue,
+} from './model';
+import type { ChatMessage, ReportReason } from './model';
+import { Icon, Sheet } from './ui';
+import type { StrangerChat } from './useStrangerChat';
+
+const ESC_WINDOW_MS = 2500;
+
+interface Props {
+    chat: StrangerChat;
+    t: (key: string, vars?: TranslateVars) => string;
+    onFindNew: () => void;
+}
+
+export function ChatRoom({ chat, t, onFindNew }: Props) {
+    const { phase, partner, messages, partnerTyping, busyAction, icebreakerCooldown } = chat;
+    const [draft, setDraft] = useState('');
+    const [emojiOpen, setEmojiOpen] = useState(false);
+    const [warning, setWarning] = useState(false);
+    const [reporting, setReporting] = useState(false);
+    const [reason, setReason] = useState<ReportReason>('other');
+    const [escArmed, setEscArmed] = useState(false);
+
+    const scrollRef = useRef<HTMLDivElement>(null);
+    const composerRef = useRef<HTMLTextAreaElement>(null);
+    const findRef = useRef<HTMLButtonElement>(null);
+    const pinnedRef = useRef(true);
+    const warnedRef = useRef<Set<string>>(new Set());
+
+    const matched = phase === 'matched';
+    const busy = busyAction !== null;
+    const talked = messages.some((message) => message.from !== 'system');
+    const lastMessage = messages.at(-1);
+
+    // The system line marks a new partner: drop anything typed for the previous one.
+    const conversationId = messages[0]?.id;
+    const [seenConversation, setSeenConversation] = useState(conversationId);
+    if (conversationId !== seenConversation) {
+        setSeenConversation(conversationId);
+        setDraft('');
+        setWarning(false);
+        setReporting(false);
+        setReason('other');
+    }
+
+    useEffect(() => {
+        const scroller = scrollRef.current;
+        if (scroller && (pinnedRef.current || lastMessage?.from === 'me')) {
+            scroller.scrollTop = scroller.scrollHeight;
+        }
+    }, [lastMessage, partnerTyping, phase]);
+
+    useEffect(() => {
+        // Focusing on a touch screen would throw the keyboard over the new chat.
+        if (matched && window.matchMedia('(pointer: fine)').matches) {
+            composerRef.current?.focus();
+        } else if (phase === 'partner_left') {
+            findRef.current?.focus();
+        }
+    }, [matched, phase]);
+
+    useEffect(() => {
+        const composer = composerRef.current;
+        if (!composer) return;
+        composer.style.height = 'auto';
+        composer.style.height = `${Math.min(composer.scrollHeight + 2, 128)}px`;
+    }, [draft]);
+
+    useEffect(() => {
+        if (!escArmed) return;
+        const timer = window.setTimeout(() => setEscArmed(false), ESC_WINDOW_MS);
+        return () => window.clearTimeout(timer);
+    }, [escArmed]);
+
+    useEffect(() => {
+        const onKey = (event: KeyboardEvent) => {
+            if (event.key !== 'Escape' || event.repeat || reporting || !matched || busy) return;
+            event.preventDefault();
+            if (escArmed) {
+                setEscArmed(false);
+                chat.nextStranger();
+            } else {
+                setEscArmed(true);
+            }
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [busy, chat, escArmed, matched, reporting]);
+
+    const submit = async (text: string, force = false) => {
+        const body = text.trim();
+        if (body === '') return;
+        if (!force && containsPersonalInfo(body) && !warnedRef.current.has(body)) {
+            setWarning(true);
+            return;
+        }
+        warnedRef.current.add(body);
+        setWarning(false);
+        setEmojiOpen(false);
+        setDraft('');
+        if (!(await chat.send(body))) {
+            setDraft((current) => current || body);
+        }
+    };
+
+    const details = [
+        partner?.gender != null && (isGenderValue(partner.gender) ? t(`gender.${partner.gender}`) : partner.gender),
+        partner?.age != null && t('summary.age', { age: partner.age }),
+        partner?.age == null && partner?.age_range != null && t('prefs.ages', { range: partner.age_range.join('–') }),
+    ].filter((part): part is string => typeof part === 'string');
+
+    return (
+        <div className="mx-auto flex h-full w-full max-w-3xl flex-col bg-surface sm:border-x sm:border-line">
+            <header className="flex items-center gap-2 border-b border-line px-2 py-2 pt-safe sm:px-4">
+                <button
+                    type="button"
+                    onClick={matched ? chat.endChat : chat.backToLobby}
+                    disabled={busy}
+                    aria-label={matched ? t('chat.end') : t('ended.back')}
+                    title={matched ? t('chat.end') : t('ended.back')}
+                    className="icon-btn"
+                >
+                    <Icon name="close" />
+                </button>
+                <div className="min-w-0 flex-1">
+                    <h1 className="truncate font-bold">{t('chat.stranger')}</h1>
+                    <p className="truncate text-sm text-muted" aria-live="polite">
+                        {!matched
+                            ? t('chat.ended')
+                            : partnerTyping
+                              ? t('chat.typing')
+                              : details.length > 0
+                                ? details.join(', ')
+                                : t('chat.hidden')}
+                    </p>
+                </div>
+                {matched && (
+                    <>
+                        <button
+                            type="button"
+                            onClick={() => setReporting(true)}
+                            disabled={busy}
+                            aria-label={t('chat.report')}
+                            title={t('chat.report')}
+                            className="icon-btn"
+                        >
+                            <Icon name="flag" />
+                        </button>
+                        <button
+                            type="button"
+                            onClick={chat.nextStranger}
+                            disabled={busy}
+                            className="btn-primary px-4 py-2"
+                        >
+                            {escArmed ? (
+                                t('chat.escArmed')
+                            ) : (
+                                <>
+                                    <span className="sm:hidden">{t('chat.nextShort')}</span>
+                                    <span className="hidden sm:inline">{t('chat.next')}</span>
+                                </>
+                            )}
+                            <Icon name="next" className="h-4 w-4" />
+                        </button>
+                    </>
+                )}
+            </header>
+
+            {matched && partner !== null && (partner.common_interests ?? []).length > 0 && (
+                <p className="border-b border-line px-4 py-2 text-sm text-muted">
+                    {t('partner.commonInterests')}:{' '}
+                    <strong className="text-ink">{partner.common_interests.join(', ')}</strong>
+                </p>
+            )}
+
+            <div
+                ref={scrollRef}
+                onScroll={(event) => {
+                    const el = event.currentTarget;
+                    pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+                }}
+                className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-4 sm:px-5"
+            >
+                <div role="log" aria-label={t('chat.matched')} className="flex min-h-full flex-col justify-end gap-2">
+                    {messages.map((message) => (
+                        <Message key={message.id} message={message} t={t} />
+                    ))}
+                    {matched && !talked && (
+                        <div className="flex flex-wrap justify-center gap-2 py-3">
+                            <button
+                                type="button"
+                                onClick={() => void submit(t('chat.sayHiText'))}
+                                className="btn-quiet"
+                            >
+                                {t('chat.sayHi')}
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => void chat.requestIcebreaker()}
+                                disabled={busy || icebreakerCooldown > 0}
+                                className="btn-quiet"
+                            >
+                                <Icon name="spark" className="h-4 w-4" />
+                                {t('icebreaker.button')}
+                            </button>
+                        </div>
+                    )}
+                    {matched && partnerTyping && (
+                        <span aria-hidden="true" className="bubble bubble-them flex w-fit gap-1 py-3.5">
+                            {[0, 1, 2].map((dot) => (
+                                <span key={dot} className="typing-dot" style={{ animationDelay: `${dot * 0.18}s` }} />
+                            ))}
+                        </span>
+                    )}
+                </div>
+            </div>
+
+            {matched ? (
+                <footer className="border-t border-line px-2 pt-2 pb-safe sm:px-4">
+                    {warning && (
+                        <div role="alert" className="mb-2 rounded-2xl border border-danger p-3">
+                            <p className="font-bold">{t('warning.heading')}</p>
+                            <p className="text-sm text-muted">{t('warning.body')}</p>
+                            <div className="mt-2 flex gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setWarning(false);
+                                        composerRef.current?.focus();
+                                    }}
+                                    className="btn-quiet"
+                                >
+                                    {t('warning.edit')}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => void submit(draft, true)}
+                                    className="btn-quiet text-danger"
+                                >
+                                    {t('warning.sendAnyway')}
+                                </button>
+                            </div>
+                        </div>
+                    )}
+                    {emojiOpen && (
+                        <div className="mb-2 flex items-center gap-1 overflow-x-auto">
+                            {talked && (
+                                <button
+                                    type="button"
+                                    onClick={() => void chat.requestIcebreaker()}
+                                    disabled={busy || icebreakerCooldown > 0}
+                                    className="btn-quiet me-1 shrink-0 tabular-nums"
+                                >
+                                    <Icon name="spark" className="h-4 w-4" />
+                                    {icebreakerCooldown > 0
+                                        ? t('icebreaker.cooldown', { seconds: icebreakerCooldown })
+                                        : t('icebreaker.button')}
+                                </button>
+                            )}
+                            {EMOJI_CHOICES.map((choice) => (
+                                <button
+                                    key={choice.labelKey}
+                                    type="button"
+                                    aria-label={t(choice.labelKey)}
+                                    onClick={() =>
+                                        setDraft((value) => (value + choice.emoji).slice(0, MAX_MESSAGE_LENGTH))
+                                    }
+                                    className="icon-btn text-xl"
+                                >
+                                    {choice.emoji}
+                                </button>
+                            ))}
+                        </div>
+                    )}
+                    <div className="flex items-end gap-2">
+                        <button
+                            type="button"
+                            onClick={() => setEmojiOpen((value) => !value)}
+                            aria-expanded={emojiOpen}
+                            aria-label={t('chat.emoji')}
+                            className="icon-btn mb-0.5"
+                        >
+                            <Icon name="smile" />
+                        </button>
+                        <textarea
+                            ref={composerRef}
+                            rows={1}
+                            enterKeyHint="send"
+                            maxLength={MAX_MESSAGE_LENGTH}
+                            value={draft}
+                            aria-label={t('composer.label')}
+                            placeholder={t('composer.placeholder')}
+                            className="field min-w-0 flex-1 resize-none rounded-3xl"
+                            onChange={(event) => {
+                                setDraft(event.target.value);
+                                setWarning(false);
+                                if (event.target.value.trim() !== '') chat.notifyTyping();
+                            }}
+                            onKeyDown={(event) => {
+                                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                                    event.preventDefault();
+                                    void submit(draft);
+                                }
+                            }}
+                        />
+                        <button
+                            type="button"
+                            // Keeps the phone keyboard open between messages.
+                            onPointerDown={(event) => event.preventDefault()}
+                            onClick={() => void submit(draft)}
+                            disabled={draft.trim() === ''}
+                            aria-label={t('composer.send')}
+                            className="btn-primary mb-0.5 h-11 w-11 rounded-full p-0"
+                        >
+                            <Icon name="send" />
+                        </button>
+                    </div>
+                    <p className="mt-1.5 hidden justify-between text-xs text-muted sm:flex">
+                        <span>{t('chat.escHint')}</span>
+                        {draft.length > MAX_MESSAGE_LENGTH - 200 && (
+                            <span className="tabular-nums">
+                                {draft.length}/{MAX_MESSAGE_LENGTH}
+                            </span>
+                        )}
+                    </p>
+                </footer>
+            ) : (
+                <footer className="border-t border-line px-4 pt-3 pb-safe">
+                    <button
+                        ref={findRef}
+                        type="button"
+                        onClick={onFindNew}
+                        disabled={busy}
+                        className="btn-primary w-full py-3.5 text-lg"
+                    >
+                        {busyAction === 'start' ? t('start.finding') : t('ended.short')}
+                    </button>
+                </footer>
+            )}
+
+            <Sheet
+                open={reporting && matched}
+                title={t('report.heading')}
+                closeLabel={t('common.close')}
+                onClose={() => setReporting(false)}
+                footer={
+                    <div className="flex gap-3">
+                        <button type="button" onClick={() => setReporting(false)} className="btn-quiet">
+                            {t('report.keep')}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => chat.reportStranger(reason)}
+                            disabled={busy}
+                            className="btn-primary flex-1 bg-danger text-surface"
+                        >
+                            {busyAction === 'report' ? t('report.reporting') : t('report.confirm')}
+                        </button>
+                    </div>
+                }
+            >
+                <p className="mb-3 text-muted">{t('report.body')}</p>
+                <fieldset>
+                    <legend className="sr-only">{t('report.reasonLabel')}</legend>
+                    {REPORT_REASONS.map((value) => (
+                        <label key={value} className="flex cursor-pointer items-center gap-3 py-2.5">
+                            <input
+                                type="radio"
+                                name="report-reason"
+                                checked={reason === value}
+                                onChange={() => setReason(value)}
+                                className="h-5 w-5 accent-brand"
+                            />
+                            {t(`report.reason.${value}`)}
+                        </label>
+                    ))}
+                </fieldset>
+            </Sheet>
+        </div>
+    );
+}
+
+function Message({ message, t }: { message: ChatMessage; t: Props['t'] }) {
+    if (message.from === 'system') {
+        // Stored as an i18n key so a language switch re-translates it.
+        return <p className="px-6 py-1 text-center text-sm text-muted">{t(message.body)}</p>;
+    }
+    if (message.from === 'prompt') {
+        return (
+            <p className="mx-auto max-w-md rounded-2xl border-2 border-brand px-4 py-3 text-center text-lg font-medium">
+                <span className="sr-only">{t('icebreaker.label')}: </span>
+                {message.body}
+            </p>
+        );
+    }
+    const mine = message.from === 'me';
+    return (
+        <div className={`flex flex-col ${mine ? 'items-end' : 'items-start'}`}>
+            <p className={`bubble ${mine ? 'bubble-me' : 'bubble-them'}`}>
+                <span className="sr-only">{t(mine ? 'chat.youSaid' : 'chat.strangerSaid')}</span>
+                {message.body}
+            </p>
+            <span aria-hidden="true" className="px-1 text-xs text-muted tabular-nums">
+                {formatClock(message.at)}
+            </span>
+        </div>
+    );
+}

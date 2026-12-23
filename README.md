@@ -1,11 +1,12 @@
 # StrangerTalk
 
 Anonymous text chat with a stranger. **No login, no register, no account.**
-One page, three steps: pick a mode (**World** or **Bangladesh** — separate
-pools), **Skip** the optional gender/age form or **Save** it in your own
-browser and choose **Public** or **Private**, then start **Random** or with
-**Filter** (gender, age range, interests). Adults only (18+). English and
-Bangla UI, dark and light themes.
+Pick **World** or **Bangladesh** (separate pools) and tap start. Everything
+else is optional and lives under **Preferences**: who you want to meet
+(gender, age range), interests, and your own gender/age, which stay in the
+browser unless you switch on *Show this to strangers*. Adults only (18+):
+the first start button is the confirmation. English and Bangla UI, light and
+dark themes (follows the device until you choose).
 
 > **Status:** Waves 1–2 are on `main` (Wave 2 merged via PR #2, main CI
 > run 51344008875 green, 47 tests passed). Wave 3 (World/Bangladesh modes
@@ -31,11 +32,10 @@ verification in this project. GitHub Actions CI is the only judge.
 
 - **Profile lives in your browser only.** Gender, age, and the
   Public/Private choice are saved in `localStorage`
-  (`strangertalk:profile:v1`) only when you press *Save*, and *Clear saved
-  profile* removes them immediately, any time. **Skip** saves nothing.
+  (`strangertalk:profile:v1`) only when you press *Save* in Preferences;
+  *Reset all* then *Save* removes them.
   Filters (`strangertalk:filters:v1`), interests
-  (`strangertalk:interests:v1`), and settings — mode, Random/Filter
-  choice, theme, language, match alerts — (`strangertalk:settings:v1`)
+  (`strangertalk:interests:v1`), and settings — mode, theme, language, match alerts — (`strangertalk:settings:v1`)
   are kept separately. *Clear all my browser data* in Settings removes
   all four keys (plus the session-only 18+ confirmation) in one action.
   Wave 1/2 saved profiles migrate: public only when every saved field was
@@ -72,7 +72,8 @@ verification in this project. GitHub Actions CI is the only judge.
 - **Mode pools are hard-partitioned:** Bangladesh only matches
   Bangladesh, World only matches World — checked before everything else.
   Live counts are reported per mode (plus totals) as bare aggregates.
-- **Random vs Filter:** Random means no filters of your own — the server
+- **Random vs Filter:** the client sends `random` when no filter is set and
+  no interests are shared, otherwise `filter`. Random means no filters of your own — the server
   empties any filters/interests the client sends, so it cannot be faked
   into a filtered search. Random never bypasses the partner's filters:
   you still only match someone whose filters your public profile
@@ -127,7 +128,8 @@ verification in this project. GitHub Actions CI is the only judge.
 - `src/http/handlers/chat.rs` — guest JSON API under `/api/chat/...`.
   A session is an unguessable id plus a secret token returned once at
   join; there are no accounts or cookies identifying a person.
-- `resources/js/pages/Home.tsx` — the single-page experience;
+- `resources/js/pages/Home.tsx` — the lobby; `resources/js/chat/` — chat
+  screen, preferences sheet, session hook and browser storage;
   `resources/js/i18n.ts` — EN/BN UI dictionary (chat messages are never
   translated; icebreaker prompts are translated by stable prompt id so
   both sides see the same question).
