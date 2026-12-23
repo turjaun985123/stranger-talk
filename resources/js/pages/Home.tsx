@@ -2,27 +2,52 @@ import { Head } from '@inertiajs/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 
+import { icebreakerText, translate } from '../i18n';
+import type { Language, TranslateVars } from '../i18n';
+
 /* ------------------------------------------------------------------ types */
 
 type GenderValue = 'female' | 'male' | 'nonbinary' | 'other';
+type AgeMode = 'exact' | 'range' | 'hidden';
+type Theme = 'dark' | 'light';
+type ReportReason = 'spam' | 'harassment' | 'sexual_content' | 'underage_concern' | 'other';
 
 interface Profile {
     gender: GenderValue | null;
     showGender: boolean;
-    showAge: boolean;
+    ageMode: AgeMode;
+}
+
+interface Interests {
+    tags: string[];
+    share: boolean;
+}
+
+interface Settings {
+    theme: Theme;
+    language: Language;
+    alerts: boolean;
 }
 
 interface Partner {
     gender: string | null;
     age: number | null;
+    age_range: [number, number] | null;
+    common_interests: string[];
+}
+
+interface Counts {
+    online: number;
+    waiting: number;
 }
 
 type Phase = 'lobby' | 'searching' | 'matched' | 'partner_left';
 
 interface ChatMessage {
     id: number;
-    from: 'me' | 'stranger' | 'system';
+    from: 'me' | 'stranger' | 'system' | 'prompt';
     body: string;
+    at: number;
 }
 
 interface Session {
@@ -34,6 +59,9 @@ interface JoinBody {
     adult_confirmed: boolean;
     shown_gender: GenderValue | null;
     shown_age: number | null;
+    shown_age_min: number | null;
+    shown_age_max: number | null;
+    shown_interests: string[];
     filter_gender: GenderValue | null;
     age_min: number;
     age_max: number;
@@ -43,6 +71,7 @@ interface StateResponse {
     state: string;
     partner?: Partner | null;
     reported?: boolean;
+    counts?: Counts | null;
 }
 
 interface JoinResponse extends StateResponse {
@@ -50,11 +79,17 @@ interface JoinResponse extends StateResponse {
     token: string;
 }
 
+interface IcebreakerResponse {
+    prompt_id: string;
+    prompt: string;
+}
+
 type StreamEvent =
-    | { type: 'state'; state: string; partner?: Partner | null }
-    | { type: 'matched'; partner: Partner | null }
+    | { type: 'state'; state: string; partner?: Partner | null; counts?: Counts | null }
+    | { type: 'matched'; partner: Partner | null; counts?: Counts | null }
     | { type: 'message'; body: string }
     | { type: 'typing' }
+    | { type: 'icebreaker'; prompt_id: string; prompt: string }
     | { type: 'partner_left'; reason?: string }
     | { type: 'search_timeout' };
 
@@ -66,16 +101,46 @@ interface Props {
 
 const PROFILE_KEY = 'strangertalk:profile:v1';
 const FILTERS_KEY = 'strangertalk:filters:v1';
+const INTERESTS_KEY = 'strangertalk:interests:v1';
+const SETTINGS_KEY = 'strangertalk:settings:v1';
 const ADULT_KEY = 'strangertalk:adult:v1';
 const MAX_MESSAGE_LENGTH = 1000;
 const MIN_AGE = 18;
 const MAX_AGE = 99;
+const MAX_INTERESTS = 5;
+const RELAX_AFTER_SECONDS = 25;
+const ICEBREAKER_COOLDOWN_SECONDS = 20;
 
-const GENDER_OPTIONS: { value: GenderValue; label: string }[] = [
-    { value: 'female', label: 'Female' },
-    { value: 'male', label: 'Male' },
-    { value: 'nonbinary', label: 'Non-binary' },
-    { value: 'other', label: 'Other' },
+const DEFAULT_SETTINGS: Settings = { theme: 'dark', language: 'en', alerts: true };
+const DEFAULT_PROFILE: Profile = { gender: null, showGender: false, ageMode: 'hidden' };
+
+const GENDER_VALUES: GenderValue[] = ['female', 'male', 'nonbinary', 'other'];
+const AGE_MODES: AgeMode[] = ['exact', 'range', 'hidden'];
+const REPORT_REASONS: ReportReason[] = ['spam', 'harassment', 'sexual_content', 'underage_concern', 'other'];
+
+/** Preset tags are stored as plain English words so matching works across UI languages. */
+const INTEREST_PRESETS: { tag: string; labelKey: string }[] = [
+    { tag: 'music', labelKey: 'preset.music' },
+    { tag: 'movies', labelKey: 'preset.movies' },
+    { tag: 'books', labelKey: 'preset.books' },
+    { tag: 'travel', labelKey: 'preset.travel' },
+    { tag: 'gaming', labelKey: 'preset.gaming' },
+    { tag: 'football', labelKey: 'preset.football' },
+    { tag: 'cooking', labelKey: 'preset.cooking' },
+    { tag: 'tech', labelKey: 'preset.tech' },
+];
+
+const EMOJI_CHOICES: { emoji: string; labelKey: string }[] = [
+    { emoji: '😀', labelKey: 'emoji.grin' },
+    { emoji: '😂', labelKey: 'emoji.joy' },
+    { emoji: '❤️', labelKey: 'emoji.heart' },
+    { emoji: '👍', labelKey: 'emoji.thumbsUp' },
+    { emoji: '🙏', labelKey: 'emoji.pray' },
+    { emoji: '😮', labelKey: 'emoji.surprised' },
+    { emoji: '😢', labelKey: 'emoji.sad' },
+    { emoji: '🔥', labelKey: 'emoji.fire' },
+    { emoji: '🎉', labelKey: 'emoji.party' },
+    { emoji: '👋', labelKey: 'emoji.wave' },
 ];
 
 /* ---------------------------------------------------------------- helpers */
@@ -84,12 +149,21 @@ function isGenderValue(value: unknown): value is GenderValue {
     return value === 'female' || value === 'male' || value === 'nonbinary' || value === 'other';
 }
 
+function isAgeMode(value: unknown): value is AgeMode {
+    return value === 'exact' || value === 'range' || value === 'hidden';
+}
+
 function isValidAge(value: unknown): value is number {
     return typeof value === 'number' && Number.isInteger(value) && value >= MIN_AGE && value <= MAX_AGE;
 }
 
-function genderLabel(value: GenderValue): string {
-    return GENDER_OPTIONS.find((option) => option.value === value)?.label ?? value;
+/** Age bucket shown in 'range' mode: 18–24, then five-year bands up to 95–99. */
+function ageBucket(age: number): [number, number] {
+    if (age <= 24) {
+        return [18, 24];
+    }
+    const start = Math.floor(age / 5) * 5;
+    return [start, start + 4];
 }
 
 /** Parse an age text field: '' means unset, otherwise an integer in range. */
@@ -105,8 +179,53 @@ function parseAgeText(text: string): { age: number | null; valid: boolean } {
     return isValidAge(age) ? { age, valid: true } : { age: null, valid: false };
 }
 
-interface StoredProfile extends Profile {
+/** Normalize an interest tag, or null when it is not 2–24 usable characters. */
+function normalizeInterest(raw: string): string | null {
+    const tag = raw.trim().replace(/^#+/, '').trim().toLowerCase().replace(/\s+/g, ' ');
+    if (tag.length < 2 || tag.length > 24) {
+        return null;
+    }
+    return tag;
+}
+
+function formatElapsed(totalSeconds: number): string {
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
+function formatClock(timestamp: number): string {
+    const date = new Date(timestamp);
+    return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+}
+
+/**
+ * Client-side safety check: does this draft look like it contains an email,
+ * a phone-like number (7+ digits, separators allowed), or a social handle /
+ * known social domain? Only used to warn before sending — nothing leaves
+ * the browser because of this check.
+ */
+function containsPersonalInfo(body: string): boolean {
+    if (/[^\s@]+@[^\s@]+\.[^\s@]+/.test(body)) {
+        return true;
+    }
+    const phoneCandidates = body.match(/\+?\d[\d\s().-]{5,}\d/g) ?? [];
+    if (phoneCandidates.some((candidate) => candidate.replace(/\D/g, '').length >= 7)) {
+        return true;
+    }
+    if (/(^|\s)@[A-Za-z0-9._]{2,}/.test(body)) {
+        return true;
+    }
+    return /\b(instagram\.com|facebook\.com|fb\.com|twitter\.com|x\.com|t\.me|telegram\.me|wa\.me|whatsapp\.com|snapchat\.com|discord\.gg|discord\.com|tiktok\.com)\b/i.test(
+        body,
+    );
+}
+
+interface StoredProfile {
+    gender: GenderValue | null;
     age: number | null;
+    showGender: boolean;
+    ageMode: AgeMode;
 }
 
 function loadStoredProfile(): StoredProfile | null {
@@ -119,8 +238,17 @@ function loadStoredProfile(): StoredProfile | null {
         const gender = record.gender === null || isGenderValue(record.gender) ? record.gender : undefined;
         const age = record.age === null || isValidAge(record.age) ? record.age : undefined;
         if (gender === undefined || age === undefined) return null;
-        if (typeof record.showGender !== 'boolean' || typeof record.showAge !== 'boolean') return null;
-        return { gender, age, showGender: record.showGender, showAge: record.showAge };
+        if (typeof record.showGender !== 'boolean') return null;
+        // Wave 1 saved { showAge }; Wave 2 saves ageMode (plus showAge for compat).
+        let ageMode: AgeMode;
+        if (isAgeMode(record.ageMode)) {
+            ageMode = record.ageMode;
+        } else if (typeof record.showAge === 'boolean') {
+            ageMode = record.showAge ? 'exact' : 'hidden';
+        } else {
+            return null;
+        }
+        return { gender, age, showGender: record.showGender, ageMode };
     } catch {
         return null;
     }
@@ -149,7 +277,57 @@ function loadStoredFilters(): StoredFilters | null {
     }
 }
 
-async function api<T>(path: string, body: Record<string, unknown>): Promise<T> {
+function loadStoredInterests(): Interests | null {
+    try {
+        const raw = window.localStorage.getItem(INTERESTS_KEY);
+        if (!raw) return null;
+        const data: unknown = JSON.parse(raw);
+        if (typeof data !== 'object' || data === null) return null;
+        const record = data as Record<string, unknown>;
+        if (!Array.isArray(record.tags) || typeof record.share !== 'boolean') return null;
+        const tags: string[] = [];
+        for (const entry of record.tags) {
+            if (typeof entry !== 'string') continue;
+            const tag = normalizeInterest(entry);
+            if (tag !== null && !tags.includes(tag) && tags.length < MAX_INTERESTS) {
+                tags.push(tag);
+            }
+        }
+        return { tags, share: record.share };
+    } catch {
+        return null;
+    }
+}
+
+function loadStoredSettings(): Settings {
+    try {
+        const raw = window.localStorage.getItem(SETTINGS_KEY);
+        if (!raw) return DEFAULT_SETTINGS;
+        const data: unknown = JSON.parse(raw);
+        if (typeof data !== 'object' || data === null) return DEFAULT_SETTINGS;
+        const record = data as Record<string, unknown>;
+        return {
+            theme: record.theme === 'light' || record.theme === 'dark' ? record.theme : DEFAULT_SETTINGS.theme,
+            language:
+                record.language === 'bn' || record.language === 'en' ? record.language : DEFAULT_SETTINGS.language,
+            alerts: typeof record.alerts === 'boolean' ? record.alerts : DEFAULT_SETTINGS.alerts,
+        };
+    } catch {
+        return DEFAULT_SETTINGS;
+    }
+}
+
+function applySettingsToDocument(settings: Settings): void {
+    document.documentElement.dataset.theme = settings.theme;
+    document.documentElement.lang = settings.language;
+}
+
+interface ApiMessages {
+    network: string;
+    http: string;
+}
+
+async function api<T>(path: string, body: Record<string, unknown>, messages: ApiMessages): Promise<T> {
     let response: Response;
     try {
         response = await fetch(path, {
@@ -158,7 +336,7 @@ async function api<T>(path: string, body: Record<string, unknown>): Promise<T> {
             body: JSON.stringify(body),
         });
     } catch {
-        throw new Error('Could not reach the server. Check your connection and try again.');
+        throw new Error(messages.network);
     }
     const text = await response.text();
     let data: unknown = null;
@@ -168,10 +346,11 @@ async function api<T>(path: string, body: Record<string, unknown>): Promise<T> {
         data = null;
     }
     if (!response.ok) {
+        // Server messages are shown exactly as returned, never translated.
         const message =
             typeof data === 'object' && data !== null && typeof (data as Record<string, unknown>).message === 'string'
                 ? ((data as Record<string, unknown>).message as string)
-                : `Something went wrong (HTTP ${response.status}). Please try again.`;
+                : messages.http.replace('{status}', String(response.status));
         throw new Error(message);
     }
     return data as T;
@@ -181,17 +360,17 @@ function sessionPath(session: Session, action: string): string {
     return `/api/chat/sessions/${encodeURIComponent(session.id)}/${action}`;
 }
 
-function partnerLeftText(reason: string | undefined): string {
+function partnerLeftKey(reason: string | undefined): string {
     switch (reason) {
         case 'reported':
-            return 'This chat was ended after a report.';
+            return 'left.reported';
         case 'timeout':
-            return 'The stranger went quiet for too long, so the chat ended.';
+            return 'left.timeout';
         case 'disconnected':
         case 'disconnect':
-            return 'The stranger disconnected.';
+            return 'left.disconnected';
         default:
-            return 'The stranger left the chat.';
+            return 'left.default';
     }
 }
 
@@ -234,17 +413,95 @@ function ShieldIcon() {
     );
 }
 
+/* --------------------------------------------------------- small controls */
+
+interface SwitchRowProps {
+    id: string;
+    label: string;
+    hint: string;
+    checked: boolean;
+    disabled: boolean;
+    onChange: (checked: boolean) => void;
+}
+
+function SwitchRow({ id, label, hint, checked, disabled, onChange }: SwitchRowProps) {
+    return (
+        <label
+            htmlFor={id}
+            className={`flex items-center justify-between gap-3 text-sm text-mist ${disabled ? 'opacity-45' : ''}`}
+        >
+            <span>
+                {label}
+                <span className="block text-xs text-fog">{hint}</span>
+            </span>
+            <input
+                id={id}
+                type="checkbox"
+                role="switch"
+                className="peer sr-only"
+                disabled={disabled}
+                checked={checked}
+                onChange={(event) => onChange(event.target.checked)}
+            />
+            <span
+                aria-hidden="true"
+                className="relative h-6 w-11 shrink-0 rounded-full bg-panel-3 ring-1 ring-line transition peer-checked:bg-accent peer-focus-visible:ring-2 peer-focus-visible:ring-accent after:absolute after:top-0.5 after:left-0.5 after:h-5 after:w-5 after:rounded-full after:bg-mist after:transition peer-checked:after:translate-x-5 peer-checked:after:bg-accent-ink"
+            />
+        </label>
+    );
+}
+
+interface SegmentedControlProps<T extends string> {
+    label: string;
+    value: T;
+    options: { value: T; label: string }[];
+    onChange: (value: T) => void;
+}
+
+function SegmentedControl<T extends string>({ label, value, options, onChange }: SegmentedControlProps<T>) {
+    return (
+        <div>
+            <p className="mb-1.5 text-sm font-medium text-mist">{label}</p>
+            <div role="group" aria-label={label} className="flex rounded-xl border border-line bg-panel-2 p-1">
+                {options.map((option) => (
+                    <button
+                        key={option.value}
+                        type="button"
+                        aria-pressed={value === option.value}
+                        onClick={() => onChange(option.value)}
+                        className={`flex-1 rounded-lg px-3 py-1.5 text-sm font-medium transition focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:outline-none ${
+                            value === option.value ? 'bg-accent text-accent-ink' : 'text-fog hover:text-mist'
+                        }`}
+                    >
+                        {option.label}
+                    </button>
+                ))}
+            </div>
+        </div>
+    );
+}
+
 /* ------------------------------------------------------------------- page */
 
 export default function Home({ appName }: Props) {
     const name = appName && appName.trim() !== '' ? appName : 'StrangerTalk';
 
     const [adultConfirmed, setAdultConfirmed] = useState(false);
-    const [profile, setProfile] = useState<Profile>({ gender: null, showGender: false, showAge: false });
+    const [profile, setProfile] = useState<Profile>(DEFAULT_PROFILE);
     const [profileAgeText, setProfileAgeText] = useState('');
     const [filterGender, setFilterGender] = useState<GenderValue | null>(null);
     const [filterMinText, setFilterMinText] = useState(String(MIN_AGE));
     const [filterMaxText, setFilterMaxText] = useState(String(MAX_AGE));
+    const [interests, setInterests] = useState<Interests>({ tags: [], share: false });
+    const [interestDraft, setInterestDraft] = useState('');
+    const [interestError, setInterestError] = useState<string | null>(null);
+    const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+    const [counts, setCounts] = useState<Counts | null>(null);
+    const [searchElapsed, setSearchElapsed] = useState(0);
+    const [icebreakerCooldown, setIcebreakerCooldown] = useState(0);
+    const [reportReason, setReportReason] = useState<ReportReason>('other');
+    const [confirmingClear, setConfirmingClear] = useState(false);
+    const [personalInfoWarning, setPersonalInfoWarning] = useState(false);
 
     const [phase, setPhaseState] = useState<Phase>('lobby');
     const [partner, setPartner] = useState<Partner | null>(null);
@@ -268,8 +525,30 @@ export default function Home({ appName }: Props) {
     const messagesScrollRef = useRef<HTMLDivElement | null>(null);
     const composerRef = useRef<HTMLTextAreaElement | null>(null);
     const phaseHeadingRef = useRef<HTMLHeadingElement | null>(null);
+    const settingsRef = useRef<Settings>(DEFAULT_SETTINGS);
+    const audioContextRef = useRef<AudioContext | null>(null);
+    const searchStartedAtRef = useRef(0);
+    const pollInFlightRef = useRef(false);
+    const warnedDraftsRef = useRef<Set<string>>(new Set());
+    const lastPromptRef = useRef<{ id: string; at: number } | null>(null);
+
+    useEffect(() => {
+        settingsRef.current = settings;
+    }, [settings]);
+
+    /** Translate using the current UI language. */
+    const t = useCallback(
+        (key: string, vars?: TranslateVars) => translate(settings.language, key, vars),
+        [settings.language],
+    );
+
+    const apiMessages = useCallback((): ApiMessages => ({ network: t('error.network'), http: t('error.http') }), [t]);
 
     const setPhase = useCallback((next: Phase) => {
+        if (next === 'searching' && phaseRef.current !== 'searching') {
+            searchStartedAtRef.current = Date.now();
+            setSearchElapsed(0);
+        }
         phaseRef.current = next;
         setPhaseState(next);
     }, []);
@@ -280,21 +559,20 @@ export default function Home({ appName }: Props) {
     const filterMin = parseAgeText(filterMinText);
     const filterMax = parseAgeText(filterMaxText);
 
-    const profileAgeError = profileAge.valid
-        ? null
-        : `Age must be a whole number between ${MIN_AGE} and ${MAX_AGE}, or left blank.`;
+    const profileAgeError = profileAge.valid ? null : t('error.ageInvalid', { min: MIN_AGE, max: MAX_AGE });
     let filterError: string | null = null;
     if (!filterMin.valid || filterMin.age === null || !filterMax.valid || filterMax.age === null) {
-        filterError = `Both ages must be whole numbers between ${MIN_AGE} and ${MAX_AGE}.`;
+        filterError = t('error.filterAges', { min: MIN_AGE, max: MAX_AGE });
     } else if (filterMin.age > filterMax.age) {
-        filterError = 'The youngest age cannot be higher than the oldest age.';
+        filterError = t('error.filterOrder');
     }
     const inputsValid = profileAge.valid && filterError === null;
 
     /**
      * Privacy rule: a hidden profile field is never sent to the server.
-     * shown_gender / shown_age are only included when the value is set
-     * AND its "show" toggle is on; otherwise they are null.
+     * shown_gender is only included when set AND shown; age is sent as the
+     * exact value, as a bucket, or not at all, per the age display mode;
+     * interests are only sent while the share toggle is on.
      */
     const buildJoinBody = useCallback((): JoinBody | null => {
         const age = parseAgeText(profileAgeText);
@@ -303,15 +581,26 @@ export default function Home({ appName }: Props) {
         if (!age.valid || min.age === null || max.age === null || min.age > max.age) {
             return null;
         }
+        let shownAge: number | null = null;
+        let shownAgeMin: number | null = null;
+        let shownAgeMax: number | null = null;
+        if (age.age !== null && profile.ageMode === 'exact') {
+            shownAge = age.age;
+        } else if (age.age !== null && profile.ageMode === 'range') {
+            [shownAgeMin, shownAgeMax] = ageBucket(age.age);
+        }
         return {
             adult_confirmed: true,
             shown_gender: profile.gender !== null && profile.showGender ? profile.gender : null,
-            shown_age: age.age !== null && profile.showAge ? age.age : null,
+            shown_age: shownAge,
+            shown_age_min: shownAgeMin,
+            shown_age_max: shownAgeMax,
+            shown_interests: interests.share ? interests.tags : [],
             filter_gender: filterGender,
             age_min: min.age,
             age_max: max.age,
         };
-    }, [profile, profileAgeText, filterGender, filterMinText, filterMaxText]);
+    }, [profile, profileAgeText, filterGender, filterMinText, filterMaxText, interests]);
 
     const joinBodyRef = useRef<JoinBody | null>(null);
     useEffect(() => {
@@ -319,8 +608,12 @@ export default function Home({ appName }: Props) {
     }, [buildJoinBody]);
 
     const shownSummary = [
-        profile.gender !== null && profile.showGender ? genderLabel(profile.gender) : 'gender hidden',
-        profileAge.age !== null && profile.showAge ? `age ${profileAge.age}` : 'age hidden',
+        profile.gender !== null && profile.showGender ? t(`gender.${profile.gender}`) : t('summary.genderHidden'),
+        profileAge.age !== null && profile.ageMode === 'exact'
+            ? t('summary.age', { age: profileAge.age })
+            : profileAge.age !== null && profile.ageMode === 'range'
+              ? t('summary.ageRange', { range: ageBucket(profileAge.age).join('–') })
+              : t('summary.ageHidden'),
     ].join(' · ');
 
     /* ------------------------------------------------- load browser state */
@@ -338,7 +631,7 @@ export default function Home({ appName }: Props) {
             setProfile({
                 gender: storedProfile.gender,
                 showGender: storedProfile.showGender,
-                showAge: storedProfile.showAge,
+                ageMode: storedProfile.ageMode,
             });
             setProfileAgeText(storedProfile.age === null ? '' : String(storedProfile.age));
         }
@@ -348,6 +641,13 @@ export default function Home({ appName }: Props) {
             setFilterMinText(String(storedFilters.ageMin));
             setFilterMaxText(String(storedFilters.ageMax));
         }
+        const storedInterests = loadStoredInterests();
+        if (storedInterests) {
+            setInterests(storedInterests);
+        }
+        const storedSettings = loadStoredSettings();
+        setSettings(storedSettings);
+        applySettingsToDocument(storedSettings);
     }, []);
 
     /* ------------------------------------------------------- chat helpers */
@@ -355,7 +655,7 @@ export default function Home({ appName }: Props) {
     const appendMessage = useCallback((from: ChatMessage['from'], body: string) => {
         messageIdRef.current += 1;
         const id = messageIdRef.current;
-        setMessages((previous) => [...previous, { id, from, body }]);
+        setMessages((previous) => [...previous, { id, from, body, at: Date.now() }]);
         return id;
     }, []);
 
@@ -367,21 +667,78 @@ export default function Home({ appName }: Props) {
         setPartnerTyping(false);
     }, []);
 
+    /** Create/resume the AudioContext from a user gesture (autoplay rules). */
+    const primeAudio = useCallback(() => {
+        try {
+            if (audioContextRef.current === null) {
+                const AudioContextClass =
+                    window.AudioContext ??
+                    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+                if (AudioContextClass) {
+                    audioContextRef.current = new AudioContextClass();
+                }
+            }
+            void audioContextRef.current?.resume().catch(() => undefined);
+        } catch {
+            /* no audio available — vibration may still work */
+        }
+    }, []);
+
+    const playMatchAlert = useCallback(() => {
+        if (!settingsRef.current.alerts) {
+            return;
+        }
+        try {
+            navigator.vibrate?.([80, 40, 80]);
+        } catch {
+            /* vibration unsupported */
+        }
+        const context = audioContextRef.current;
+        if (!context) {
+            return;
+        }
+        try {
+            void context.resume().catch(() => undefined);
+            const start = context.currentTime;
+            [660, 880].forEach((frequency, index) => {
+                const oscillator = context.createOscillator();
+                const gain = context.createGain();
+                oscillator.type = 'sine';
+                oscillator.frequency.value = frequency;
+                const toneStart = start + index * 0.16;
+                gain.gain.setValueAtTime(0.0001, toneStart);
+                gain.gain.exponentialRampToValueAtTime(0.12, toneStart + 0.02);
+                gain.gain.exponentialRampToValueAtTime(0.0001, toneStart + 0.15);
+                oscillator.connect(gain);
+                gain.connect(context.destination);
+                oscillator.start(toneStart);
+                oscillator.stop(toneStart + 0.16);
+            });
+        } catch {
+            /* audio blocked — the match still shows on screen */
+        }
+    }, []);
+
     const enterMatched = useCallback(
         (nextPartner: Partner | null) => {
             setPartner(nextPartner);
             reconcileSearchRef.current = false;
             if (phaseRef.current === 'matched') {
-                return; // duplicate state event — keep the conversation
+                return; // duplicate state event — keep the conversation, no double alert
             }
             setMessages([]);
             setDraft('');
             setConfirmingReport(false);
+            setPersonalInfoWarning(false);
+            setReportReason('other');
+            setIcebreakerCooldown(0);
+            lastPromptRef.current = null;
             clearTyping();
             setPhase('matched');
-            appendMessage('system', 'You are connected to a stranger. Say hello — and keep it kind.');
+            appendMessage('system', t('system.connected'));
+            playMatchAlert();
         },
-        [appendMessage, clearTyping, setPhase],
+        [appendMessage, clearTyping, playMatchAlert, setPhase, t],
     );
 
     const enterPartnerLeft = useCallback(
@@ -391,14 +748,22 @@ export default function Home({ appName }: Props) {
             }
             clearTyping();
             setConfirmingReport(false);
-            setNotice(partnerLeftText(reason));
+            setPersonalInfoWarning(false);
+            setNotice(t(partnerLeftKey(reason)));
             setPhase('partner_left');
         },
-        [clearTyping, setPhase],
+        [clearTyping, setPhase, t],
     );
+
+    const applyCounts = useCallback((next: Counts | null | undefined) => {
+        if (next && typeof next.online === 'number' && typeof next.waiting === 'number') {
+            setCounts(next);
+        }
+    }, []);
 
     const applyStateResponse = useCallback(
         (data: StateResponse) => {
+            applyCounts(data.counts);
             if (data.state === 'matched') {
                 enterMatched(data.partner ?? null);
             } else if (data.state === 'searching') {
@@ -409,7 +774,21 @@ export default function Home({ appName }: Props) {
                 setPhase('lobby');
             }
         },
-        [enterMatched, setPhase],
+        [applyCounts, enterMatched, setPhase],
+    );
+
+    const appendIcebreaker = useCallback(
+        (promptId: string, prompt: string) => {
+            const now = Date.now();
+            const last = lastPromptRef.current;
+            if (last !== null && last.id === promptId && now - last.at < 5000) {
+                return; // same prompt delivered twice (response + stream echo)
+            }
+            lastPromptRef.current = { id: promptId, at: now };
+            appendMessage('prompt', icebreakerText(settings.language, promptId, prompt));
+            setIcebreakerCooldown(ICEBREAKER_COOLDOWN_SECONDS);
+        },
+        [appendMessage, settings.language],
     );
 
     /* ------------------------------------------------------- event stream */
@@ -427,7 +806,7 @@ export default function Home({ appName }: Props) {
                     enterPartnerLeft('disconnected');
                 } else if (phaseRef.current === 'searching') {
                     setPhase('lobby');
-                    setNotice('The connection closed while searching. Please try again.');
+                    setNotice(t('notice.connectionClosed'));
                 }
                 return;
             }
@@ -439,6 +818,7 @@ export default function Home({ appName }: Props) {
             }
             switch (event.type) {
                 case 'matched':
+                    applyCounts(event.counts);
                     enterMatched(event.partner ?? null);
                     break;
                 case 'message':
@@ -454,15 +834,21 @@ export default function Home({ appName }: Props) {
                     }
                     typingTimerRef.current = window.setTimeout(() => setPartnerTyping(false), 3000);
                     break;
+                case 'icebreaker':
+                    if (typeof event.prompt === 'string') {
+                        appendIcebreaker(event.prompt_id, event.prompt);
+                    }
+                    break;
                 case 'partner_left':
                     enterPartnerLeft(event.reason);
                     break;
                 case 'search_timeout':
                     setPartner(null);
                     setPhase('lobby');
-                    setNotice('No stranger matched your filters this time. Widen them a little, or try again.');
+                    setNotice(t('notice.noMatch'));
                     break;
                 case 'state':
+                    applyCounts(event.counts);
                     if (event.state === 'matched') {
                         enterMatched(event.partner ?? null);
                     } else if (event.state === 'searching') {
@@ -485,7 +871,7 @@ export default function Home({ appName }: Props) {
                     break;
             }
         },
-        [appendMessage, clearTyping, enterMatched, enterPartnerLeft, setPhase],
+        [appendIcebreaker, appendMessage, applyCounts, clearTyping, enterMatched, enterPartnerLeft, setPhase, t],
     );
 
     const openEventSource = useCallback(
@@ -505,62 +891,68 @@ export default function Home({ appName }: Props) {
 
     /* ------------------------------------------------------------ actions */
 
-    const performSearch = useCallback(async () => {
-        const body = joinBodyRef.current;
-        if (!body) {
-            setError('Please fix the highlighted fields before searching.');
-            return;
-        }
-        setError(null);
-        setNotice(null);
-        setMessages([]);
-        setDraft('');
-        setConfirmingReport(false);
-        clearTyping();
-        setBusyAction('start');
-        try {
-            const existing = sessionRef.current;
-            if (existing) {
-                const data = await api<StateResponse>(sessionPath(existing, 'search'), {
-                    ...body,
-                    token: existing.token,
-                });
-                applyStateResponse(data);
-            } else {
-                const data = await api<JoinResponse>('/api/chat/sessions', { ...body });
-                const session: Session = { id: data.session_id, token: data.token };
-                sessionRef.current = session;
-                leftRef.current = false;
-                openEventSource(session);
-                applyStateResponse(data);
+    const performSearch = useCallback(
+        async (bodyOverride?: JoinBody) => {
+            const body = bodyOverride ?? joinBodyRef.current;
+            if (!body) {
+                setError(t('error.fixFields'));
+                return;
             }
-        } catch (caught) {
-            setPhase('lobby');
-            setError(caught instanceof Error ? caught.message : 'Could not start searching. Please try again.');
-        } finally {
-            setBusyAction(null);
-        }
-    }, [applyStateResponse, clearTyping, openEventSource, setPhase]);
+            setError(null);
+            setNotice(null);
+            setMessages([]);
+            setDraft('');
+            setConfirmingReport(false);
+            setPersonalInfoWarning(false);
+            clearTyping();
+            setBusyAction('start');
+            try {
+                const existing = sessionRef.current;
+                if (existing) {
+                    const data = await api<StateResponse>(
+                        sessionPath(existing, 'search'),
+                        { ...body, token: existing.token },
+                        apiMessages(),
+                    );
+                    applyStateResponse(data);
+                } else {
+                    const data = await api<JoinResponse>('/api/chat/sessions', { ...body }, apiMessages());
+                    const session: Session = { id: data.session_id, token: data.token };
+                    sessionRef.current = session;
+                    leftRef.current = false;
+                    openEventSource(session);
+                    applyStateResponse(data);
+                }
+            } catch (caught) {
+                setPhase('lobby');
+                setError(caught instanceof Error ? caught.message : t('error.startFailed'));
+            } finally {
+                setBusyAction(null);
+            }
+        },
+        [apiMessages, applyStateResponse, clearTyping, openEventSource, setPhase, t],
+    );
 
     useEffect(() => {
         performSearchRef.current = performSearch;
     }, [performSearch]);
 
     const startSearch = useCallback(() => {
+        primeAudio();
         if (!adultConfirmed) {
-            setError('Please confirm you are 18 or older first.');
+            setError(t('error.confirmAdult'));
             return;
         }
         if (!inputsValid) {
-            setError('Please fix the highlighted fields before searching.');
+            setError(t('error.fixFields'));
             return;
         }
         reconcileSearchRef.current = false;
         void performSearch();
-    }, [adultConfirmed, inputsValid, performSearch]);
+    }, [adultConfirmed, inputsValid, performSearch, primeAudio, t]);
 
     const runSessionAction = useCallback(
-        async (action: string, onSuccess: (data: StateResponse) => void) => {
+        async (action: string, onSuccess: (data: StateResponse) => void, extraBody?: Record<string, unknown>) => {
             const session = sessionRef.current;
             if (!session) {
                 setPhase('lobby');
@@ -569,39 +961,53 @@ export default function Home({ appName }: Props) {
             setError(null);
             setBusyAction(action);
             try {
-                const data = await api<StateResponse>(sessionPath(session, action), { token: session.token });
+                const data = await api<StateResponse>(
+                    sessionPath(session, action),
+                    { token: session.token, ...extraBody },
+                    apiMessages(),
+                );
+                applyCounts(data.counts);
                 onSuccess(data);
             } catch (caught) {
-                setError(caught instanceof Error ? caught.message : 'That did not work. Please try again.');
+                setError(caught instanceof Error ? caught.message : t('error.actionFailed'));
             } finally {
                 setBusyAction(null);
             }
         },
-        [setPhase],
+        [apiMessages, applyCounts, setPhase, t],
     );
 
     const cancelSearch = useCallback(() => {
         void runSessionAction('cancel', () => {
             setPartner(null);
             setPhase('lobby');
-            setNotice('Search cancelled. You are back in the lobby.');
+            setNotice(t('notice.searchCancelled'));
         });
-    }, [runSessionAction, setPhase]);
+    }, [runSessionAction, setPhase, t]);
 
     const nextStranger = useCallback(() => {
+        primeAudio();
         void runSessionAction('next', (data) => {
             setMessages([]);
             setDraft('');
             setConfirmingReport(false);
+            setPersonalInfoWarning(false);
             clearTyping();
             setNotice(null);
             reconcileSearchRef.current = false;
+            const wasMatched = phaseRef.current === 'matched';
             applyStateResponse(data);
-            if (data.state === 'matched') {
-                appendMessage('system', 'You are connected to a new stranger. Say hello — and keep it kind.');
+            if (data.state === 'matched' && wasMatched) {
+                // Phase was already 'matched', so enterMatched kept the (just
+                // cleared) conversation; add the greeting and alert here.
+                setIcebreakerCooldown(0);
+                setReportReason('other');
+                lastPromptRef.current = null;
+                appendMessage('system', t('system.connectedNew'));
+                playMatchAlert();
             }
         });
-    }, [appendMessage, applyStateResponse, clearTyping, runSessionAction]);
+    }, [appendMessage, applyStateResponse, clearTyping, playMatchAlert, primeAudio, runSessionAction, t]);
 
     const endChat = useCallback(() => {
         void runSessionAction('end', () => {
@@ -609,50 +1015,105 @@ export default function Home({ appName }: Props) {
             setMessages([]);
             setDraft('');
             setConfirmingReport(false);
+            setPersonalInfoWarning(false);
             clearTyping();
             setPhase('lobby');
-            setNotice('Chat ended. Thanks for keeping it kind.');
+            setNotice(t('notice.chatEnded'));
         });
-    }, [clearTyping, runSessionAction, setPhase]);
+    }, [clearTyping, runSessionAction, setPhase, t]);
 
     const reportStranger = useCallback(() => {
-        void runSessionAction('report', () => {
-            setPartner(null);
-            setMessages([]);
-            setDraft('');
-            setConfirmingReport(false);
-            clearTyping();
-            setPhase('lobby');
-            setNotice('Reported. The chat has ended — thank you for helping keep this place safe.');
-        });
-    }, [clearTyping, runSessionAction, setPhase]);
+        void runSessionAction(
+            'report',
+            () => {
+                setPartner(null);
+                setMessages([]);
+                setDraft('');
+                setConfirmingReport(false);
+                setPersonalInfoWarning(false);
+                clearTyping();
+                setPhase('lobby');
+                setNotice(t('notice.reported'));
+            },
+            { reason: reportReason },
+        );
+    }, [clearTyping, reportReason, runSessionAction, setPhase, t]);
 
     const backToLobby = useCallback(() => {
         setPartner(null);
         setMessages([]);
         setDraft('');
         setConfirmingReport(false);
+        setPersonalInfoWarning(false);
         clearTyping();
         setPhase('lobby');
     }, [clearTyping, setPhase]);
 
-    const sendMessage = useCallback(async () => {
-        const session = sessionRef.current;
+    const doSend = useCallback(
+        async (body: string) => {
+            const session = sessionRef.current;
+            if (!session || body === '' || phaseRef.current !== 'matched') {
+                return;
+            }
+            setError(null);
+            const optimisticId = appendMessage('me', body);
+            setDraft('');
+            try {
+                await api<StateResponse>(
+                    sessionPath(session, 'messages'),
+                    { token: session.token, body },
+                    apiMessages(),
+                );
+            } catch (caught) {
+                setMessages((previous) => previous.filter((message) => message.id !== optimisticId));
+                setDraft(body);
+                setError(caught instanceof Error ? caught.message : t('error.sendFailed'));
+            }
+        },
+        [apiMessages, appendMessage, t],
+    );
+
+    const sendMessage = useCallback(() => {
         const body = draft.trim();
-        if (!session || body === '' || phaseRef.current !== 'matched') {
+        if (body === '' || phaseRef.current !== 'matched') {
+            return;
+        }
+        if (containsPersonalInfo(body) && !warnedDraftsRef.current.has(body)) {
+            setPersonalInfoWarning(true);
+            return;
+        }
+        void doSend(body);
+    }, [doSend, draft]);
+
+    const sendAnyway = useCallback(() => {
+        const body = draft.trim();
+        warnedDraftsRef.current.add(body);
+        setPersonalInfoWarning(false);
+        void doSend(body);
+    }, [doSend, draft]);
+
+    const requestIcebreaker = useCallback(async () => {
+        const session = sessionRef.current;
+        if (!session || phaseRef.current !== 'matched' || icebreakerCooldown > 0) {
             return;
         }
         setError(null);
-        const optimisticId = appendMessage('me', body);
-        setDraft('');
+        setBusyAction('icebreaker');
         try {
-            await api<StateResponse>(sessionPath(session, 'messages'), { token: session.token, body });
+            const data = await api<IcebreakerResponse>(
+                sessionPath(session, 'icebreaker'),
+                { token: session.token },
+                apiMessages(),
+            );
+            if (typeof data.prompt === 'string') {
+                appendIcebreaker(data.prompt_id, data.prompt);
+            }
         } catch (caught) {
-            setMessages((previous) => previous.filter((message) => message.id !== optimisticId));
-            setDraft(body);
-            setError(caught instanceof Error ? caught.message : 'Your message could not be sent. Please try again.');
+            setError(caught instanceof Error ? caught.message : t('error.actionFailed'));
+        } finally {
+            setBusyAction(null);
         }
-    }, [appendMessage, draft]);
+    }, [apiMessages, appendIcebreaker, icebreakerCooldown, t]);
 
     const notifyTyping = useCallback(() => {
         const session = sessionRef.current;
@@ -720,6 +1181,89 @@ export default function Home({ appName }: Props) {
         }
     }, [phase]);
 
+    /* ------------------------------------- searching timer, polls, counts */
+
+    useEffect(() => {
+        if (phase !== 'searching') {
+            return;
+        }
+        const timer = window.setInterval(() => {
+            setSearchElapsed(Math.floor((Date.now() - searchStartedAtRef.current) / 1000));
+        }, 1000);
+        return () => window.clearInterval(timer);
+    }, [phase]);
+
+    // While searching, poll for live counts and as a fallback match signal
+    // in case the event stream missed the match.
+    useEffect(() => {
+        if (phase !== 'searching') {
+            return;
+        }
+        const poll = async () => {
+            const session = sessionRef.current;
+            if (!session || pollInFlightRef.current || phaseRef.current !== 'searching') {
+                return;
+            }
+            pollInFlightRef.current = true;
+            try {
+                const data = await api<StateResponse>(
+                    sessionPath(session, 'poll'),
+                    { token: session.token },
+                    apiMessages(),
+                );
+                if (sessionRef.current !== session || phaseRef.current !== 'searching') {
+                    return; // cancelled or matched while the poll was in flight
+                }
+                applyCounts(data.counts);
+                if (data.state === 'matched') {
+                    enterMatched(data.partner ?? null);
+                }
+            } catch {
+                /* transient poll failure — the stream is still the primary path */
+            } finally {
+                pollInFlightRef.current = false;
+            }
+        };
+        const timer = window.setInterval(() => void poll(), 3000);
+        return () => window.clearInterval(timer);
+    }, [apiMessages, applyCounts, enterMatched, phase]);
+
+    // Live online/waiting counts in the lobby.
+    useEffect(() => {
+        if (phase !== 'lobby') {
+            return;
+        }
+        let cancelled = false;
+        const fetchCounts = async () => {
+            try {
+                const response = await fetch('/api/chat/counts', { headers: { Accept: 'application/json' } });
+                if (!response.ok) return;
+                const data = (await response.json()) as Counts;
+                if (!cancelled) {
+                    applyCounts(data);
+                }
+            } catch {
+                /* counts are decoration — never surface an error for them */
+            }
+        };
+        void fetchCounts();
+        const timer = window.setInterval(() => void fetchCounts(), 10000);
+        return () => {
+            cancelled = true;
+            window.clearInterval(timer);
+        };
+    }, [applyCounts, phase]);
+
+    useEffect(() => {
+        if (icebreakerCooldown <= 0) {
+            return;
+        }
+        const timer = window.setInterval(() => {
+            setIcebreakerCooldown((previous) => Math.max(0, previous - 1));
+        }, 1000);
+        return () => window.clearInterval(timer);
+    }, [icebreakerCooldown]);
+
     /* ------------------------------------------- profile & filter handlers */
 
     const confirmAdult = useCallback(() => {
@@ -735,25 +1279,27 @@ export default function Home({ appName }: Props) {
     const saveProfile = useCallback(() => {
         const age = parseAgeText(profileAgeText);
         if (!age.valid) {
-            setError(`Age must be a whole number between ${MIN_AGE} and ${MAX_AGE}, or left blank.`);
+            setError(t('error.ageInvalid', { min: MIN_AGE, max: MAX_AGE }));
             return;
         }
         try {
-            const stored: StoredProfile = {
+            const stored = {
                 gender: profile.gender,
                 age: age.age,
                 showGender: profile.showGender,
-                showAge: profile.showAge,
+                ageMode: profile.ageMode,
+                // Kept for Wave 1 readers: only an exact-age profile "shows" age.
+                showAge: profile.ageMode === 'exact',
             };
             window.localStorage.setItem(PROFILE_KEY, JSON.stringify(stored));
             setProfileSaved(true);
             setError(null);
-            setNotice('Profile saved in this browser only. It is never stored on our server.');
+            setNotice(t('notice.profileSaved'));
             window.setTimeout(() => setProfileSaved(false), 3000);
         } catch {
-            setError('This browser would not save the profile (storage may be blocked or full).');
+            setError(t('error.storageSave'));
         }
-    }, [profile, profileAgeText]);
+    }, [profile, profileAgeText, t]);
 
     const clearProfile = useCallback(() => {
         try {
@@ -761,11 +1307,11 @@ export default function Home({ appName }: Props) {
         } catch {
             /* still reset the form below */
         }
-        setProfile({ gender: null, showGender: false, showAge: false });
+        setProfile(DEFAULT_PROFILE);
         setProfileAgeText('');
         setProfileSaved(false);
-        setNotice('Saved profile cleared from this browser.');
-    }, []);
+        setNotice(t('notice.profileCleared'));
+    }, [t]);
 
     const persistFilters = useCallback((gender: GenderValue | null, minText: string, maxText: string) => {
         const min = parseAgeText(minText);
@@ -788,24 +1334,208 @@ export default function Home({ appName }: Props) {
         } catch {
             /* form is already reset */
         }
-        setNotice('Filters cleared — anyone aged 18 to 99 can match with you.');
+        setNotice(t('notice.filtersCleared'));
+    }, [t]);
+
+    /**
+     * One-tap relax while searching: cancel the current search, widen the
+     * chosen filter visibly (and persist it), then re-queue. Filters are
+     * never changed without this explicit tap.
+     */
+    const applyRelax = useCallback(
+        async (kind: 'age' | 'gender') => {
+            const session = sessionRef.current;
+            const currentBody = joinBodyRef.current;
+            if (!session || !currentBody || phaseRef.current !== 'searching') {
+                return;
+            }
+            primeAudio();
+            const nextBody: JoinBody =
+                kind === 'age'
+                    ? { ...currentBody, age_min: MIN_AGE, age_max: MAX_AGE }
+                    : { ...currentBody, filter_gender: null };
+            setError(null);
+            setBusyAction('relax');
+            try {
+                const data = await api<StateResponse>(
+                    sessionPath(session, 'cancel'),
+                    { token: session.token },
+                    apiMessages(),
+                );
+                applyCounts(data.counts);
+                if (data.state === 'matched') {
+                    enterMatched(data.partner ?? null);
+                    return;
+                }
+            } catch (caught) {
+                setError(caught instanceof Error ? caught.message : t('error.actionFailed'));
+                return;
+            } finally {
+                setBusyAction(null);
+            }
+            if (kind === 'age') {
+                setFilterMinText(String(MIN_AGE));
+                setFilterMaxText(String(MAX_AGE));
+                persistFilters(filterGender, String(MIN_AGE), String(MAX_AGE));
+            } else {
+                setFilterGender(null);
+                persistFilters(null, filterMinText, filterMaxText);
+            }
+            searchStartedAtRef.current = Date.now();
+            setSearchElapsed(0);
+            reconcileSearchRef.current = false;
+            await performSearch(nextBody);
+            if (phaseRef.current === 'searching') {
+                setNotice(t(kind === 'age' ? 'notice.relaxedAge' : 'notice.relaxedGender'));
+            }
+        },
+        [
+            apiMessages,
+            applyCounts,
+            enterMatched,
+            filterGender,
+            filterMaxText,
+            filterMinText,
+            performSearch,
+            persistFilters,
+            primeAudio,
+            t,
+        ],
+    );
+
+    /* ------------------------------------------ interests & settings */
+
+    const persistInterests = useCallback((next: Interests) => {
+        setInterests(next);
+        try {
+            window.localStorage.setItem(INTERESTS_KEY, JSON.stringify(next));
+        } catch {
+            /* interests simply will not be remembered */
+        }
+    }, []);
+
+    const addInterest = useCallback(
+        (raw: string) => {
+            const tag = normalizeInterest(raw);
+            if (tag === null) {
+                setInterestError(t('interests.errorLength'));
+                return;
+            }
+            if (interests.tags.includes(tag)) {
+                setInterestError(t('interests.errorDuplicate'));
+                return;
+            }
+            if (interests.tags.length >= MAX_INTERESTS) {
+                setInterestError(t('interests.errorMax', { max: MAX_INTERESTS }));
+                return;
+            }
+            setInterestError(null);
+            setInterestDraft('');
+            persistInterests({ ...interests, tags: [...interests.tags, tag] });
+        },
+        [interests, persistInterests, t],
+    );
+
+    const removeInterest = useCallback(
+        (tag: string) => {
+            setInterestError(null);
+            persistInterests({ ...interests, tags: interests.tags.filter((entry) => entry !== tag) });
+        },
+        [interests, persistInterests],
+    );
+
+    const updateSettings = useCallback((patch: Partial<Settings>) => {
+        const next: Settings = { ...settingsRef.current, ...patch };
+        setSettings(next);
+        applySettingsToDocument(next);
+        try {
+            window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+        } catch {
+            /* settings simply will not be remembered */
+        }
+    }, []);
+
+    const clearAllBrowserData = useCallback(() => {
+        try {
+            window.localStorage.removeItem(PROFILE_KEY);
+            window.localStorage.removeItem(FILTERS_KEY);
+            window.localStorage.removeItem(INTERESTS_KEY);
+            window.localStorage.removeItem(SETTINGS_KEY);
+        } catch {
+            /* still reset the UI below */
+        }
+        try {
+            window.sessionStorage.removeItem(ADULT_KEY);
+        } catch {
+            /* session storage unavailable */
+        }
+        setAdultConfirmed(false);
+        setProfile(DEFAULT_PROFILE);
+        setProfileAgeText('');
+        setProfileSaved(false);
+        setFilterGender(null);
+        setFilterMinText(String(MIN_AGE));
+        setFilterMaxText(String(MAX_AGE));
+        setInterests({ tags: [], share: false });
+        setInterestDraft('');
+        setInterestError(null);
+        setSettings(DEFAULT_SETTINGS);
+        applySettingsToDocument(DEFAULT_SETTINGS);
+        setConfirmingClear(false);
+        setError(null);
+        // Language resets to English with the rest of the settings.
+        setNotice(translate(DEFAULT_SETTINGS.language, 'notice.allCleared'));
+    }, []);
+
+    const insertEmoji = useCallback((emoji: string) => {
+        const composer = composerRef.current;
+        setDraft((previous) => {
+            const start = composer?.selectionStart ?? previous.length;
+            const end = composer?.selectionEnd ?? previous.length;
+            const next = previous.slice(0, start) + emoji + previous.slice(end);
+            return next.slice(0, MAX_MESSAGE_LENGTH);
+        });
+        window.requestAnimationFrame(() => composerRef.current?.focus());
     }, []);
 
     const onComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
         if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault();
-            void sendMessage();
+            sendMessage();
+        }
+    };
+
+    const onInterestKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            addInterest(interestDraft);
         }
     };
 
     const busy = busyAction !== null;
     const inChatFlow = phase !== 'lobby';
+    const controlsDisabled = !adultConfirmed || inChatFlow;
+    const canRelaxAge = filterMin.age !== MIN_AGE || filterMax.age !== MAX_AGE;
+    const canRelaxGender = filterGender !== null;
+    const showRelax = phase === 'searching' && searchElapsed >= RELAX_AFTER_SECONDS && (canRelaxAge || canRelaxGender);
+    const partnerGenderText =
+        partner !== null && partner.gender !== null
+            ? isGenderValue(partner.gender)
+                ? t(`gender.${partner.gender}`)
+                : partner.gender
+            : t('partner.notShared');
+    const partnerAgeText =
+        partner !== null && partner.age !== null
+            ? String(partner.age)
+            : partner !== null && partner.age_range !== null
+              ? partner.age_range.join('–')
+              : t('partner.notShared');
 
     /* ----------------------------------------------------------------- UI */
 
     return (
         <>
-            <Head title="StrangerTalk — anonymous stranger chat" />
+            <Head title={t('meta.title')} />
             <div className="bg-scene relative min-h-dvh overflow-x-clip text-mist">
                 <div className="bg-grain pointer-events-none absolute inset-x-0 top-0 h-[34rem]" aria-hidden="true" />
 
@@ -815,16 +1545,23 @@ export default function Home({ appName }: Props) {
                         <div className="flex items-center gap-3">
                             <LogoMark />
                             <div>
-                                <p className="font-display text-[26px] leading-none font-semibold tracking-tight text-white">
+                                <p className="font-display text-[26px] leading-none font-semibold tracking-tight text-heading">
                                     {name}
                                 </p>
-                                <p className="mt-1 text-[13px] text-fog">A stranger, a conversation, no strings.</p>
+                                <p className="mt-1 text-[13px] text-fog">{t('tagline')}</p>
                             </div>
                         </div>
                         <div className="ms-auto flex flex-wrap items-center gap-2">
-                            <span className="chip border-accent/50 text-accent-strong">18+ only</span>
-                            <span className="chip hidden sm:inline-flex">No account</span>
-                            <span className="chip hidden sm:inline-flex">No chat history</span>
+                            {counts !== null && (
+                                <span className="chip" aria-live="polite">
+                                    <span className="h-2 w-2 rounded-full bg-emerald-400" aria-hidden="true" />
+                                    {t('counts.online', { count: counts.online })} ·{' '}
+                                    {t('counts.waiting', { count: counts.waiting })}
+                                </span>
+                            )}
+                            <span className="chip border-accent/50 text-accent-text">{t('chip.adults')}</span>
+                            <span className="chip hidden sm:inline-flex">{t('chip.noAccount')}</span>
+                            <span className="chip hidden sm:inline-flex">{t('chip.noHistory')}</span>
                         </div>
                     </header>
 
@@ -833,13 +1570,13 @@ export default function Home({ appName }: Props) {
                         {error && (
                             <p
                                 role="alert"
-                                className="animate-pop mt-5 rounded-xl border border-danger/50 bg-danger/10 px-4 py-3 text-sm text-[#ffc9c2]"
+                                className="animate-pop mt-5 rounded-xl border border-danger/50 bg-danger/10 px-4 py-3 text-sm text-danger-strong"
                             >
                                 {error}
                             </p>
                         )}
                         {notice && !error && (
-                            <p className="animate-pop mt-5 rounded-xl border border-accent/40 bg-accent/10 px-4 py-3 text-sm text-[#ffe3b3]">
+                            <p className="animate-pop mt-5 rounded-xl border border-accent/40 bg-accent/10 px-4 py-3 text-sm text-notice">
                                 {notice}
                             </p>
                         )}
@@ -854,8 +1591,8 @@ export default function Home({ appName }: Props) {
                                 className="animate-rise rounded-3xl border border-line bg-panel/90 p-5 shadow-[0_24px_60px_-30px_rgb(0_0_0/0.8)]"
                                 style={{ animationDelay: '60ms' }}
                             >
-                                <h2 id="adult-gate-heading" className="font-display text-lg font-semibold text-white">
-                                    Adults only
+                                <h2 id="adult-gate-heading" className="font-display text-lg font-semibold text-heading">
+                                    {t('adult.heading')}
                                 </h2>
                                 {adultConfirmed ? (
                                     <p className="mt-2 flex items-start gap-2 text-sm leading-relaxed text-fog">
@@ -863,23 +1600,17 @@ export default function Home({ appName }: Props) {
                                             className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-emerald-400"
                                             aria-hidden="true"
                                         />
-                                        <span>
-                                            You confirmed you are 18 or older. We remember that only for this browser
-                                            session — never on the server.
-                                        </span>
+                                        <span>{t('adult.confirmed')}</span>
                                     </p>
                                 ) : (
                                     <>
                                         <p className="mt-2 text-sm leading-relaxed text-fog">
-                                            {name} pairs you with anonymous adults for text chat. You must be 18 or
-                                            older to use it. No sign-up, no name, no profile on our server.
+                                            {t('adult.body', { name })}
                                         </p>
                                         <button type="button" onClick={confirmAdult} className="btn-accent mt-4 w-full">
-                                            I am 18 or older — enter
+                                            {t('adult.enter')}
                                         </button>
-                                        <p className="mt-3 text-xs leading-relaxed text-fog/80">
-                                            If you are under 18, please close this page.
-                                        </p>
+                                        <p className="mt-3 text-xs leading-relaxed text-fog/80">{t('adult.under')}</p>
                                     </>
                                 )}
                             </section>
@@ -891,15 +1622,18 @@ export default function Home({ appName }: Props) {
                                 style={{ animationDelay: '120ms' }}
                             >
                                 <div className="flex items-baseline justify-between gap-3">
-                                    <h2 id="profile-heading" className="font-display text-lg font-semibold text-white">
-                                        Your profile <span className="text-sm font-normal text-fog">(optional)</span>
+                                    <h2
+                                        id="profile-heading"
+                                        className="font-display text-lg font-semibold text-heading"
+                                    >
+                                        {t('profile.heading')}{' '}
+                                        <span className="text-sm font-normal text-fog">{t('profile.optional')}</span>
                                     </h2>
-                                    <span className="text-xs text-fog">Shown: {shownSummary}</span>
+                                    <span className="text-xs text-fog">
+                                        {t('profile.shown', { summary: shownSummary })}
+                                    </span>
                                 </div>
-                                <p className="mt-2 text-sm leading-relaxed text-fog">
-                                    Saved only in this browser, never on our server. Anything you keep hidden is never
-                                    sent to the server at all.
-                                </p>
+                                <p className="mt-2 text-sm leading-relaxed text-fog">{t('profile.body')}</p>
 
                                 <div className="mt-4 grid grid-cols-2 gap-3">
                                     <div>
@@ -907,12 +1641,12 @@ export default function Home({ appName }: Props) {
                                             htmlFor="profile-gender"
                                             className="mb-1.5 block text-sm font-medium text-mist"
                                         >
-                                            Gender
+                                            {t('profile.gender')}
                                         </label>
                                         <select
                                             id="profile-gender"
                                             className="field"
-                                            disabled={!adultConfirmed || inChatFlow}
+                                            disabled={controlsDisabled}
                                             value={profile.gender ?? ''}
                                             onChange={(event) =>
                                                 setProfile((previous) => ({
@@ -923,10 +1657,10 @@ export default function Home({ appName }: Props) {
                                                 }))
                                             }
                                         >
-                                            <option value="">Not set</option>
-                                            {GENDER_OPTIONS.map((option) => (
-                                                <option key={option.value} value={option.value}>
-                                                    {option.label}
+                                            <option value="">{t('profile.notSet')}</option>
+                                            {GENDER_VALUES.map((value) => (
+                                                <option key={value} value={value}>
+                                                    {t(`gender.${value}`)}
                                                 </option>
                                             ))}
                                         </select>
@@ -936,7 +1670,7 @@ export default function Home({ appName }: Props) {
                                             htmlFor="profile-age"
                                             className="mb-1.5 block text-sm font-medium text-mist"
                                         >
-                                            Age
+                                            {t('profile.age')}
                                         </label>
                                         <input
                                             id="profile-age"
@@ -946,7 +1680,7 @@ export default function Home({ appName }: Props) {
                                             min={MIN_AGE}
                                             max={MAX_AGE}
                                             placeholder="18–99"
-                                            disabled={!adultConfirmed || inChatFlow}
+                                            disabled={controlsDisabled}
                                             value={profileAgeText}
                                             aria-invalid={profileAgeError !== null}
                                             aria-describedby={profileAgeError ? 'profile-age-error' : undefined}
@@ -960,79 +1694,180 @@ export default function Home({ appName }: Props) {
                                     </p>
                                 )}
 
-                                <div className="mt-4 flex flex-col gap-3">
-                                    <label
-                                        htmlFor="show-gender"
-                                        className={`flex items-center justify-between gap-3 text-sm text-mist ${!adultConfirmed || inChatFlow ? 'opacity-45' : ''}`}
-                                    >
-                                        <span>
-                                            Show my gender
-                                            <span className="block text-xs text-fog">
-                                                Strangers see it only while this is on.
-                                            </span>
-                                        </span>
-                                        <input
-                                            id="show-gender"
-                                            type="checkbox"
-                                            role="switch"
-                                            className="peer sr-only"
-                                            disabled={!adultConfirmed || inChatFlow}
-                                            checked={profile.showGender}
-                                            onChange={(event) =>
-                                                setProfile((previous) => ({
-                                                    ...previous,
-                                                    showGender: event.target.checked,
-                                                }))
-                                            }
-                                        />
-                                        <span
-                                            aria-hidden="true"
-                                            className="relative h-6 w-11 shrink-0 rounded-full bg-panel-3 ring-1 ring-line transition peer-checked:bg-accent peer-focus-visible:ring-2 peer-focus-visible:ring-accent after:absolute after:top-0.5 after:left-0.5 after:h-5 after:w-5 after:rounded-full after:bg-mist after:transition peer-checked:after:translate-x-5 peer-checked:after:bg-accent-ink"
-                                        />
-                                    </label>
-                                    <label
-                                        htmlFor="show-age"
-                                        className={`flex items-center justify-between gap-3 text-sm text-mist ${!adultConfirmed || inChatFlow ? 'opacity-45' : ''}`}
-                                    >
-                                        <span>
-                                            Show my age
-                                            <span className="block text-xs text-fog">
-                                                Strangers see it only while this is on.
-                                            </span>
-                                        </span>
-                                        <input
-                                            id="show-age"
-                                            type="checkbox"
-                                            role="switch"
-                                            className="peer sr-only"
-                                            disabled={!adultConfirmed || inChatFlow}
-                                            checked={profile.showAge}
-                                            onChange={(event) =>
-                                                setProfile((previous) => ({
-                                                    ...previous,
-                                                    showAge: event.target.checked,
-                                                }))
-                                            }
-                                        />
-                                        <span
-                                            aria-hidden="true"
-                                            className="relative h-6 w-11 shrink-0 rounded-full bg-panel-3 ring-1 ring-line transition peer-checked:bg-accent peer-focus-visible:ring-2 peer-focus-visible:ring-accent after:absolute after:top-0.5 after:left-0.5 after:h-5 after:w-5 after:rounded-full after:bg-mist after:transition peer-checked:after:translate-x-5 peer-checked:after:bg-accent-ink"
-                                        />
-                                    </label>
+                                <div className="mt-4">
+                                    <SwitchRow
+                                        id="show-gender"
+                                        label={t('profile.showGender')}
+                                        hint={t('profile.showGenderHint')}
+                                        checked={profile.showGender}
+                                        disabled={controlsDisabled}
+                                        onChange={(checked) =>
+                                            setProfile((previous) => ({ ...previous, showGender: checked }))
+                                        }
+                                    />
                                 </div>
+
+                                <fieldset className="mt-4" disabled={controlsDisabled}>
+                                    <legend className="text-sm font-medium text-mist">{t('profile.ageMode')}</legend>
+                                    <div
+                                        className={`mt-2 flex rounded-xl border border-line bg-panel-2 p-1 ${controlsDisabled ? 'opacity-45' : ''}`}
+                                    >
+                                        {AGE_MODES.map((mode) => (
+                                            <label
+                                                key={mode}
+                                                htmlFor={`age-mode-${mode}`}
+                                                className={`flex-1 cursor-pointer rounded-lg px-2 py-1.5 text-center text-sm font-medium transition ${
+                                                    profile.ageMode === mode
+                                                        ? 'bg-accent text-accent-ink'
+                                                        : 'text-fog hover:text-mist'
+                                                }`}
+                                            >
+                                                <input
+                                                    id={`age-mode-${mode}`}
+                                                    type="radio"
+                                                    name="age-mode"
+                                                    value={mode}
+                                                    className="peer sr-only"
+                                                    checked={profile.ageMode === mode}
+                                                    onChange={() =>
+                                                        setProfile((previous) => ({ ...previous, ageMode: mode }))
+                                                    }
+                                                />
+                                                <span className="peer-focus-visible:ring-2 peer-focus-visible:ring-accent">
+                                                    {t(`ageMode.${mode}`)}
+                                                </span>
+                                            </label>
+                                        ))}
+                                    </div>
+                                    <p className="mt-2 text-xs text-fog">{t(`ageMode.${profile.ageMode}Hint`)}</p>
+                                </fieldset>
 
                                 <div className="mt-5 flex flex-wrap gap-2">
                                     <button
                                         type="button"
                                         onClick={saveProfile}
-                                        disabled={!adultConfirmed || inChatFlow}
+                                        disabled={controlsDisabled}
                                         className="btn-ghost flex-1"
                                     >
-                                        {profileSaved ? 'Saved in this browser' : 'Save in this browser'}
+                                        {profileSaved ? t('profile.saved') : t('profile.save')}
                                     </button>
                                     <button type="button" onClick={clearProfile} className="btn-ghost flex-1">
-                                        Clear saved profile
+                                        {t('profile.clear')}
                                     </button>
+                                </div>
+                            </section>
+
+                            {/* interests */}
+                            <section
+                                aria-labelledby="interests-heading"
+                                className="animate-rise rounded-3xl border border-line bg-panel/90 p-5 shadow-[0_24px_60px_-30px_rgb(0_0_0/0.8)]"
+                                style={{ animationDelay: '150ms' }}
+                            >
+                                <div className="flex items-baseline justify-between gap-3">
+                                    <h2
+                                        id="interests-heading"
+                                        className="font-display text-lg font-semibold text-heading"
+                                    >
+                                        {t('interests.heading')}{' '}
+                                        <span className="text-sm font-normal text-fog">{t('profile.optional')}</span>
+                                    </h2>
+                                    <span className="text-xs text-fog tabular-nums">
+                                        {interests.tags.length}/{MAX_INTERESTS}
+                                    </span>
+                                </div>
+                                <p className="mt-2 text-sm leading-relaxed text-fog">{t('interests.body')}</p>
+
+                                {interests.tags.length > 0 && (
+                                    <ul className="mt-3 flex flex-wrap gap-2" aria-label={t('interests.heading')}>
+                                        {interests.tags.map((tag) => (
+                                            <li key={tag} className="chip border-accent/50 text-accent-text">
+                                                {tag}
+                                                <button
+                                                    type="button"
+                                                    disabled={controlsDisabled}
+                                                    onClick={() => removeInterest(tag)}
+                                                    aria-label={t('interests.remove', { tag })}
+                                                    className="-me-1 rounded-full px-1 leading-none transition hover:text-heading focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45"
+                                                >
+                                                    ×
+                                                </button>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                )}
+
+                                <div className="mt-3 flex gap-2">
+                                    <div className="min-w-0 flex-1">
+                                        <label htmlFor="interest-input" className="sr-only">
+                                            {t('interests.inputLabel')}
+                                        </label>
+                                        <input
+                                            id="interest-input"
+                                            className="field"
+                                            type="text"
+                                            maxLength={40}
+                                            placeholder={t('interests.placeholder')}
+                                            disabled={controlsDisabled || interests.tags.length >= MAX_INTERESTS}
+                                            value={interestDraft}
+                                            aria-invalid={interestError !== null}
+                                            aria-describedby={interestError ? 'interest-error' : undefined}
+                                            onChange={(event) => setInterestDraft(event.target.value)}
+                                            onKeyDown={onInterestKeyDown}
+                                        />
+                                    </div>
+                                    <button
+                                        type="button"
+                                        disabled={
+                                            controlsDisabled ||
+                                            interests.tags.length >= MAX_INTERESTS ||
+                                            interestDraft.trim() === ''
+                                        }
+                                        onClick={() => addInterest(interestDraft)}
+                                        className="btn-ghost shrink-0"
+                                    >
+                                        {t('interests.add')}
+                                    </button>
+                                </div>
+                                {interestError && (
+                                    <p id="interest-error" role="alert" className="mt-2 text-sm text-danger">
+                                        {interestError}
+                                    </p>
+                                )}
+
+                                <p className="mt-3 text-xs text-fog">{t('interests.presets')}</p>
+                                <div className="mt-1.5 flex flex-wrap gap-2">
+                                    {INTEREST_PRESETS.map((preset) => {
+                                        const added = interests.tags.includes(preset.tag);
+                                        return (
+                                            <button
+                                                key={preset.tag}
+                                                type="button"
+                                                disabled={
+                                                    controlsDisabled || added || interests.tags.length >= MAX_INTERESTS
+                                                }
+                                                aria-pressed={added}
+                                                onClick={() => addInterest(preset.tag)}
+                                                className={`chip transition focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:outline-none disabled:cursor-not-allowed ${
+                                                    added
+                                                        ? 'border-accent/50 text-accent-text opacity-70'
+                                                        : 'hover:border-fog/50 hover:bg-panel-3 disabled:opacity-45'
+                                                }`}
+                                            >
+                                                {t(preset.labelKey)}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+
+                                <div className="mt-4">
+                                    <SwitchRow
+                                        id="share-interests"
+                                        label={t('interests.share')}
+                                        hint={interests.share ? t('interests.shareOn') : t('interests.shareOff')}
+                                        checked={interests.share}
+                                        disabled={controlsDisabled}
+                                        onChange={(checked) => persistInterests({ ...interests, share: checked })}
+                                    />
                                 </div>
                             </section>
 
@@ -1042,20 +1877,20 @@ export default function Home({ appName }: Props) {
                                 className="animate-rise rounded-3xl border border-line bg-panel/90 p-5 shadow-[0_24px_60px_-30px_rgb(0_0_0/0.8)]"
                                 style={{ animationDelay: '180ms' }}
                             >
-                                <h2 id="filters-heading" className="font-display text-lg font-semibold text-white">
-                                    Who you meet
+                                <h2 id="filters-heading" className="font-display text-lg font-semibold text-heading">
+                                    {t('filters.heading')}
                                 </h2>
                                 <div className="mt-4">
                                     <label
                                         htmlFor="filter-gender"
                                         className="mb-1.5 block text-sm font-medium text-mist"
                                     >
-                                        I want to talk to
+                                        {t('filters.gender')}
                                     </label>
                                     <select
                                         id="filter-gender"
                                         className="field"
-                                        disabled={!adultConfirmed || inChatFlow}
+                                        disabled={controlsDisabled}
                                         value={filterGender ?? ''}
                                         onChange={(event) => {
                                             const gender = isGenderValue(event.target.value)
@@ -1065,10 +1900,10 @@ export default function Home({ appName }: Props) {
                                             persistFilters(gender, filterMinText, filterMaxText);
                                         }}
                                     >
-                                        <option value="">Anyone</option>
-                                        {GENDER_OPTIONS.map((option) => (
-                                            <option key={option.value} value={option.value}>
-                                                {option.label}
+                                        <option value="">{t('filters.anyone')}</option>
+                                        {GENDER_VALUES.map((value) => (
+                                            <option key={value} value={value}>
+                                                {t(`gender.${value}`)}
                                             </option>
                                         ))}
                                     </select>
@@ -1079,7 +1914,7 @@ export default function Home({ appName }: Props) {
                                             htmlFor="filter-age-min"
                                             className="mb-1.5 block text-sm font-medium text-mist"
                                         >
-                                            Youngest age
+                                            {t('filters.minAge')}
                                         </label>
                                         <input
                                             id="filter-age-min"
@@ -1088,7 +1923,7 @@ export default function Home({ appName }: Props) {
                                             inputMode="numeric"
                                             min={MIN_AGE}
                                             max={MAX_AGE}
-                                            disabled={!adultConfirmed || inChatFlow}
+                                            disabled={controlsDisabled}
                                             value={filterMinText}
                                             aria-invalid={filterError !== null}
                                             aria-describedby={filterError ? 'filter-error' : undefined}
@@ -1103,7 +1938,7 @@ export default function Home({ appName }: Props) {
                                             htmlFor="filter-age-max"
                                             className="mb-1.5 block text-sm font-medium text-mist"
                                         >
-                                            Oldest age
+                                            {t('filters.maxAge')}
                                         </label>
                                         <input
                                             id="filter-age-max"
@@ -1112,7 +1947,7 @@ export default function Home({ appName }: Props) {
                                             inputMode="numeric"
                                             min={MIN_AGE}
                                             max={MAX_AGE}
-                                            disabled={!adultConfirmed || inChatFlow}
+                                            disabled={controlsDisabled}
                                             value={filterMaxText}
                                             aria-invalid={filterError !== null}
                                             aria-describedby={filterError ? 'filter-error' : undefined}
@@ -1128,17 +1963,14 @@ export default function Home({ appName }: Props) {
                                         {filterError}
                                     </p>
                                 )}
-                                <p className="mt-3 text-xs leading-relaxed text-fog">
-                                    A specific filter only matches strangers who chose to show that detail — hidden
-                                    details never match a specific filter. Filters are remembered in this browser.
-                                </p>
+                                <p className="mt-3 text-xs leading-relaxed text-fog">{t('filters.note')}</p>
                                 <button
                                     type="button"
                                     onClick={clearFilters}
-                                    disabled={!adultConfirmed || inChatFlow}
+                                    disabled={controlsDisabled}
                                     className="btn-ghost mt-4 w-full"
                                 >
-                                    Clear filters
+                                    {t('filters.clear')}
                                 </button>
                             </section>
 
@@ -1149,7 +1981,7 @@ export default function Home({ appName }: Props) {
                                 style={{ animationDelay: '240ms' }}
                             >
                                 <h2 id="start-heading" className="sr-only">
-                                    Start chatting
+                                    {t('start.heading')}
                                 </h2>
                                 <button
                                     type="button"
@@ -1157,22 +1989,107 @@ export default function Home({ appName }: Props) {
                                     disabled={!adultConfirmed || inChatFlow || busy || !inputsValid}
                                     className="btn-accent w-full py-3.5 text-base"
                                 >
-                                    {busyAction === 'start' ? 'Finding a stranger…' : 'Find a stranger'}
+                                    {busyAction === 'start' ? t('start.finding') : t('start.find')}
                                 </button>
                                 <p className="mt-3 text-center text-xs text-fog">
-                                    {adultConfirmed
-                                        ? 'Matching is mutual: your filters and theirs must both fit.'
-                                        : 'Confirm you are 18 or older to unlock matching.'}
+                                    {adultConfirmed ? t('start.mutual') : t('start.confirmFirst')}
                                 </p>
                                 <div className="mt-4 flex gap-2.5 rounded-2xl border border-line-soft bg-ink/40 p-3.5 text-[13px] leading-relaxed text-fog">
-                                    <span className="text-accent">
+                                    <span className="text-accent-text">
                                         <ShieldIcon />
                                     </span>
                                     <p>
-                                        <strong className="font-semibold text-mist">Stay safe:</strong> never share your
-                                        name, address, phone, socials, or anything personal. There are no photos or
-                                        files here — just text. You can leave or report at any moment.
+                                        <strong className="font-semibold text-mist">{t('safety.title')}</strong>{' '}
+                                        {t('safety.body')}
                                     </p>
+                                </div>
+                            </section>
+
+                            {/* settings */}
+                            <section
+                                aria-labelledby="settings-heading"
+                                className="animate-rise rounded-3xl border border-line bg-panel/90 p-5 shadow-[0_24px_60px_-30px_rgb(0_0_0/0.8)]"
+                                style={{ animationDelay: '300ms' }}
+                            >
+                                <h2 id="settings-heading" className="font-display text-lg font-semibold text-heading">
+                                    {t('settings.heading')}
+                                </h2>
+                                <div className="mt-4 flex flex-col gap-4">
+                                    <SegmentedControl
+                                        label={t('settings.theme')}
+                                        value={settings.theme}
+                                        options={[
+                                            { value: 'dark', label: t('settings.dark') },
+                                            { value: 'light', label: t('settings.light') },
+                                        ]}
+                                        onChange={(theme) => updateSettings({ theme })}
+                                    />
+                                    <SegmentedControl
+                                        label={t('settings.language')}
+                                        value={settings.language}
+                                        options={[
+                                            { value: 'en', label: 'English' },
+                                            { value: 'bn', label: 'বাংলা' },
+                                        ]}
+                                        onChange={(language) => updateSettings({ language })}
+                                    />
+                                    <SwitchRow
+                                        id="match-alerts"
+                                        label={t('settings.alerts')}
+                                        hint={t('settings.alertsHint')}
+                                        checked={settings.alerts}
+                                        disabled={false}
+                                        onChange={(checked) => updateSettings({ alerts: checked })}
+                                    />
+                                </div>
+                                <div className="mt-5 border-t border-line-soft pt-4">
+                                    {confirmingClear ? (
+                                        <div
+                                            role="alertdialog"
+                                            aria-labelledby="clear-confirm-heading"
+                                            className="animate-pop rounded-2xl border border-danger/50 bg-danger/10 p-4"
+                                        >
+                                            <h3
+                                                id="clear-confirm-heading"
+                                                className="text-sm font-semibold text-danger-strong"
+                                            >
+                                                {t('settings.clearConfirm')}
+                                            </h3>
+                                            <p className="mt-1 text-sm leading-relaxed text-fog">
+                                                {t('settings.clearAllHint')}
+                                            </p>
+                                            <div className="mt-3 flex flex-wrap gap-2">
+                                                <button
+                                                    type="button"
+                                                    onClick={clearAllBrowserData}
+                                                    className="btn-danger-ghost border-danger/60 bg-danger/15"
+                                                >
+                                                    {t('settings.clearYes')}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setConfirmingClear(false)}
+                                                    className="btn-ghost"
+                                                >
+                                                    {t('settings.cancel')}
+                                                </button>
+                                            </div>
+                                        </div>
+                                    ) : (
+                                        <>
+                                            <button
+                                                type="button"
+                                                onClick={() => setConfirmingClear(true)}
+                                                disabled={inChatFlow}
+                                                className="btn-danger-ghost w-full"
+                                            >
+                                                {t('settings.clearAll')}
+                                            </button>
+                                            <p className="mt-2 text-xs leading-relaxed text-fog">
+                                                {t('settings.clearAllHint')}
+                                            </p>
+                                        </>
+                                    )}
                                 </div>
                             </section>
                         </div>
@@ -1197,23 +2114,35 @@ export default function Home({ appName }: Props) {
                                               : 'bg-fog/50'
                                     }`}
                                 />
-                                <h2 id="chat-heading" className="font-display text-lg font-semibold text-white">
+                                <h2 id="chat-heading" className="font-display text-lg font-semibold text-heading">
                                     {phase === 'matched'
-                                        ? 'Chatting with a stranger'
+                                        ? t('chat.matched')
                                         : phase === 'searching'
-                                          ? 'Searching…'
+                                          ? t('chat.searching')
                                           : phase === 'partner_left'
-                                            ? 'Chat ended'
-                                            : 'The lobby'}
+                                            ? t('chat.ended')
+                                            : t('chat.lobby')}
                                 </h2>
                                 {phase === 'matched' && (
-                                    <div className="ms-auto flex flex-wrap gap-2" aria-label="About this stranger">
-                                        <span className="chip">Gender: {partner?.gender ?? 'Not shared'}</span>
+                                    <div className="ms-auto flex flex-wrap gap-2" aria-label={t('partner.about')}>
                                         <span className="chip">
-                                            Age: {partner !== null && partner.age !== null ? partner.age : 'Not shared'}
+                                            {t('partner.gender', { value: partnerGenderText })}
                                         </span>
+                                        <span className="chip">{t('partner.age', { value: partnerAgeText })}</span>
                                     </div>
                                 )}
+                                {phase === 'matched' &&
+                                    partner !== null &&
+                                    (partner.common_interests ?? []).length > 0 && (
+                                        <div className="flex w-full flex-wrap items-center gap-2">
+                                            <span className="text-xs text-fog">{t('partner.commonInterests')}:</span>
+                                            {(partner.common_interests ?? []).map((tag) => (
+                                                <span key={tag} className="chip border-accent/50 text-accent-text">
+                                                    {tag}
+                                                </span>
+                                            ))}
+                                        </div>
+                                    )}
                             </div>
 
                             {/* chat body per phase */}
@@ -1239,29 +2168,31 @@ export default function Home({ appName }: Props) {
                                             opacity="0.6"
                                         />
                                     </svg>
-                                    <p className="font-display mt-6 max-w-sm text-2xl leading-snug font-medium text-white">
-                                        Someone out there is awake, too.
+                                    <p className="font-display mt-6 max-w-sm text-2xl leading-snug font-medium text-heading">
+                                        {t('lobby.headline')}
                                     </p>
-                                    <p className="mt-3 max-w-md text-sm leading-relaxed text-fog">
-                                        Set what strangers may see (or nothing at all), choose who you would like to
-                                        meet, and we will pair you with one anonymous adult. When either of you leaves,
-                                        it is gone — no names, no history.
-                                    </p>
+                                    <p className="mt-3 max-w-md text-sm leading-relaxed text-fog">{t('lobby.body')}</p>
+                                    {counts !== null && (
+                                        <p aria-live="polite" className="mt-4 text-sm text-fog">
+                                            <span
+                                                className="me-2 inline-block h-2 w-2 rounded-full bg-emerald-400 align-middle"
+                                                aria-hidden="true"
+                                            />
+                                            {t('counts.online', { count: counts.online })} ·{' '}
+                                            {t('counts.waiting', { count: counts.waiting })}
+                                        </p>
+                                    )}
                                     <ol className="mt-8 grid w-full max-w-lg gap-3 text-left sm:grid-cols-3">
                                         {[
-                                            ['1', 'Confirm 18+', 'One tap, remembered only for this session.'],
-                                            [
-                                                '2',
-                                                'Choose your terms',
-                                                'Show a detail, hide it, or filter who you meet.',
-                                            ],
-                                            ['3', 'Talk, then vanish', 'Next, end, or report whenever you like.'],
+                                            ['1', t('lobby.step1.title'), t('lobby.step1.text')],
+                                            ['2', t('lobby.step2.title'), t('lobby.step2.text')],
+                                            ['3', t('lobby.step3.title'), t('lobby.step3.text')],
                                         ].map(([step, title, text]) => (
                                             <li
                                                 key={step}
                                                 className="rounded-2xl border border-line-soft bg-panel-2/70 p-3.5"
                                             >
-                                                <span className="font-display text-lg font-semibold text-accent">
+                                                <span className="font-display text-lg font-semibold text-accent-text">
                                                     {step}
                                                 </span>
                                                 <p className="mt-1 text-sm font-semibold text-mist">{title}</p>
@@ -1305,21 +2236,61 @@ export default function Home({ appName }: Props) {
                                     <h3
                                         ref={phaseHeadingRef}
                                         tabIndex={-1}
-                                        className="font-display mt-7 text-2xl font-medium text-white outline-none"
+                                        className="font-display mt-7 text-2xl font-medium text-heading outline-none"
                                     >
-                                        Looking for your stranger…
+                                        {t('searching.heading')}
                                     </h3>
-                                    <p aria-live="polite" className="mt-2 max-w-sm text-sm leading-relaxed text-fog">
-                                        We only match when both sides fit each other&rsquo;s filters. This can take a
-                                        moment — narrower filters take longer.
+                                    <p
+                                        aria-hidden="true"
+                                        className="mt-2 font-display text-xl text-accent-text tabular-nums"
+                                    >
+                                        {formatElapsed(searchElapsed)}
                                     </p>
+                                    <p aria-live="polite" className="mt-2 max-w-sm text-sm leading-relaxed text-fog">
+                                        {t('searching.body')}
+                                    </p>
+                                    {counts !== null && (
+                                        <p aria-live="polite" className="mt-3 text-sm text-fog">
+                                            {t('counts.online', { count: counts.online })} ·{' '}
+                                            {t('counts.waiting', { count: counts.waiting })}
+                                        </p>
+                                    )}
+                                    {showRelax && (
+                                        <div className="animate-pop mt-6 w-full max-w-sm rounded-2xl border border-accent/40 bg-accent/10 p-4">
+                                            <p className="text-sm font-medium text-notice">
+                                                {t('searching.relaxTitle')}
+                                            </p>
+                                            <div className="mt-3 flex flex-wrap justify-center gap-2">
+                                                {canRelaxAge && (
+                                                    <button
+                                                        type="button"
+                                                        disabled={busy}
+                                                        onClick={() => void applyRelax('age')}
+                                                        className="btn-ghost"
+                                                    >
+                                                        {t('searching.relaxAge')}
+                                                    </button>
+                                                )}
+                                                {canRelaxGender && (
+                                                    <button
+                                                        type="button"
+                                                        disabled={busy}
+                                                        onClick={() => void applyRelax('gender')}
+                                                        className="btn-ghost"
+                                                    >
+                                                        {t('searching.relaxGender')}
+                                                    </button>
+                                                )}
+                                            </div>
+                                        </div>
+                                    )}
                                     <button
                                         type="button"
                                         onClick={cancelSearch}
                                         disabled={busy}
                                         className="btn-ghost mt-7"
                                     >
-                                        {busyAction === 'cancel' ? 'Cancelling…' : 'Cancel search'}
+                                        {busyAction === 'cancel' ? t('searching.cancelling') : t('searching.cancel')}
                                     </button>
                                 </div>
                             )}
@@ -1344,13 +2315,12 @@ export default function Home({ appName }: Props) {
                                     <h3
                                         ref={phaseHeadingRef}
                                         tabIndex={-1}
-                                        className="font-display mt-6 text-2xl font-medium text-white outline-none"
+                                        className="font-display mt-6 text-2xl font-medium text-heading outline-none"
                                     >
-                                        That conversation has ended.
+                                        {t('ended.heading')}
                                     </h3>
                                     <p aria-live="polite" className="mt-2 max-w-sm text-sm leading-relaxed text-fog">
-                                        Nothing was saved. Meet someone new, or head back to the lobby to adjust your
-                                        profile and filters.
+                                        {t('ended.body')}
                                     </p>
                                     <div className="mt-7 flex flex-wrap justify-center gap-3">
                                         <button
@@ -1359,7 +2329,7 @@ export default function Home({ appName }: Props) {
                                             disabled={busy || !inputsValid}
                                             className="btn-accent"
                                         >
-                                            {busyAction === 'start' ? 'Finding a stranger…' : 'Find a new stranger'}
+                                            {busyAction === 'start' ? t('start.finding') : t('ended.findNew')}
                                         </button>
                                         <button
                                             type="button"
@@ -1367,7 +2337,7 @@ export default function Home({ appName }: Props) {
                                             disabled={busy}
                                             className="btn-ghost px-5 py-3"
                                         >
-                                            Back to lobby
+                                            {t('ended.back')}
                                         </button>
                                     </div>
                                 </div>
@@ -1381,7 +2351,7 @@ export default function Home({ appName }: Props) {
                                     >
                                         <div
                                             aria-live="polite"
-                                            aria-label="Chat messages"
+                                            aria-label={t('composer.label')}
                                             className="flex flex-col gap-2.5"
                                         >
                                             {messages.map((message) =>
@@ -1392,10 +2362,24 @@ export default function Home({ appName }: Props) {
                                                     >
                                                         {message.body}
                                                     </p>
+                                                ) : message.from === 'prompt' ? (
+                                                    <div
+                                                        key={message.id}
+                                                        className="animate-pop mx-auto w-full max-w-md rounded-2xl border border-accent/50 bg-accent/10 px-4 py-3 text-center"
+                                                    >
+                                                        <p className="text-[11px] font-semibold tracking-wide text-accent-text uppercase">
+                                                            {t('icebreaker.label')}
+                                                        </p>
+                                                        <p className="font-display mt-1 text-[17px] leading-snug text-heading">
+                                                            {message.body}
+                                                        </p>
+                                                    </div>
                                                 ) : (
                                                     <div
                                                         key={message.id}
-                                                        className={`animate-pop flex ${message.from === 'me' ? 'justify-end' : 'justify-start'}`}
+                                                        className={`animate-pop flex flex-col ${
+                                                            message.from === 'me' ? 'items-end' : 'items-start'
+                                                        }`}
                                                     >
                                                         <div
                                                             className={`max-w-[82%] rounded-2xl px-4 py-2.5 text-[15px] leading-relaxed break-words whitespace-pre-wrap sm:max-w-[72%] ${
@@ -1406,11 +2390,17 @@ export default function Home({ appName }: Props) {
                                                         >
                                                             <span className="sr-only">
                                                                 {message.from === 'me'
-                                                                    ? 'You said: '
-                                                                    : 'Stranger said: '}
+                                                                    ? t('chat.youSaid')
+                                                                    : t('chat.strangerSaid')}
                                                             </span>
                                                             {message.body}
                                                         </div>
+                                                        <span
+                                                            aria-hidden="true"
+                                                            className="mt-0.5 px-1 text-[11px] text-fog/80 tabular-nums"
+                                                        >
+                                                            {formatClock(message.at)}
+                                                        </span>
                                                     </div>
                                                 ),
                                             )}
@@ -1428,7 +2418,7 @@ export default function Home({ appName }: Props) {
                                                             />
                                                         ))}
                                                     </span>
-                                                    Stranger is typing…
+                                                    {t('chat.typing')}
                                                 </p>
                                             )}
                                         </div>
@@ -1444,18 +2434,40 @@ export default function Home({ appName }: Props) {
                                             >
                                                 <h3
                                                     id="report-confirm-heading"
-                                                    className="text-sm font-semibold text-[#ffc9c2]"
+                                                    className="text-sm font-semibold text-danger-strong"
                                                 >
-                                                    Report this stranger?
+                                                    {t('report.heading')}
                                                 </h3>
                                                 <p
                                                     id="report-confirm-text"
                                                     className="mt-1 text-sm leading-relaxed text-fog"
                                                 >
-                                                    Reporting ends this chat immediately. Use it for harassment,
-                                                    threats, or anyone you believe is under 18.
+                                                    {t('report.body')}
                                                 </p>
-                                                <div className="mt-3 flex flex-wrap gap-2">
+                                                <fieldset className="mt-3">
+                                                    <legend className="sr-only">{t('report.reasonLabel')}</legend>
+                                                    <div className="flex flex-col gap-2">
+                                                        {REPORT_REASONS.map((reason) => (
+                                                            <label
+                                                                key={reason}
+                                                                htmlFor={`report-reason-${reason}`}
+                                                                className="flex cursor-pointer items-center gap-2.5 text-sm text-mist"
+                                                            >
+                                                                <input
+                                                                    id={`report-reason-${reason}`}
+                                                                    type="radio"
+                                                                    name="report-reason"
+                                                                    value={reason}
+                                                                    checked={reportReason === reason}
+                                                                    onChange={() => setReportReason(reason)}
+                                                                    className="h-4 w-4 shrink-0 accent-[#f2b04e] focus-visible:ring-2 focus-visible:ring-accent/70"
+                                                                />
+                                                                {t(`report.reason.${reason}`)}
+                                                            </label>
+                                                        ))}
+                                                    </div>
+                                                </fieldset>
+                                                <div className="mt-4 flex flex-wrap gap-2">
                                                     <button
                                                         type="button"
                                                         onClick={reportStranger}
@@ -1463,8 +2475,8 @@ export default function Home({ appName }: Props) {
                                                         className="btn-danger-ghost border-danger/60 bg-danger/15"
                                                     >
                                                         {busyAction === 'report'
-                                                            ? 'Reporting…'
-                                                            : 'Yes, report and end chat'}
+                                                            ? t('report.reporting')
+                                                            : t('report.confirm')}
                                                     </button>
                                                     <button
                                                         type="button"
@@ -1472,16 +2484,83 @@ export default function Home({ appName }: Props) {
                                                         disabled={busy}
                                                         className="btn-ghost"
                                                     >
-                                                        Keep chatting
+                                                        {t('report.keep')}
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        ) : personalInfoWarning ? (
+                                            <div
+                                                role="alertdialog"
+                                                aria-labelledby="personal-info-heading"
+                                                aria-describedby="personal-info-text"
+                                                className="animate-pop rounded-2xl border border-accent/50 bg-accent/10 p-4"
+                                            >
+                                                <h3
+                                                    id="personal-info-heading"
+                                                    className="text-sm font-semibold text-notice"
+                                                >
+                                                    {t('warning.heading')}
+                                                </h3>
+                                                <p
+                                                    id="personal-info-text"
+                                                    className="mt-1 text-sm leading-relaxed text-fog"
+                                                >
+                                                    {t('warning.body')}
+                                                </p>
+                                                <div className="mt-3 flex flex-wrap gap-2">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setPersonalInfoWarning(false);
+                                                            window.requestAnimationFrame(() =>
+                                                                composerRef.current?.focus(),
+                                                            );
+                                                        }}
+                                                        className="btn-ghost"
+                                                    >
+                                                        {t('warning.edit')}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={sendAnyway}
+                                                        className="btn-danger-ghost border-danger/60 bg-danger/15"
+                                                    >
+                                                        {t('warning.sendAnyway')}
                                                     </button>
                                                 </div>
                                             </div>
                                         ) : (
                                             <>
+                                                <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
+                                                    {EMOJI_CHOICES.map((choice) => (
+                                                        <button
+                                                            key={choice.labelKey}
+                                                            type="button"
+                                                            aria-label={t(choice.labelKey)}
+                                                            onClick={() => insertEmoji(choice.emoji)}
+                                                            className="rounded-lg px-1.5 py-1 text-lg leading-none transition hover:bg-panel-3 focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:outline-none"
+                                                        >
+                                                            {choice.emoji}
+                                                        </button>
+                                                    ))}
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => void requestIcebreaker()}
+                                                        disabled={busy || icebreakerCooldown > 0}
+                                                        title={t('icebreaker.hint')}
+                                                        className="btn-ghost ms-auto px-3 py-1.5 text-xs tabular-nums"
+                                                    >
+                                                        {icebreakerCooldown > 0
+                                                            ? t('icebreaker.cooldown', {
+                                                                  seconds: icebreakerCooldown,
+                                                              })
+                                                            : t('icebreaker.button')}
+                                                    </button>
+                                                </div>
                                                 <div className="flex items-end gap-2.5">
                                                     <div className="min-w-0 flex-1">
                                                         <label htmlFor="composer" className="sr-only">
-                                                            Message to the stranger
+                                                            {t('composer.label')}
                                                         </label>
                                                         <textarea
                                                             id="composer"
@@ -1489,7 +2568,7 @@ export default function Home({ appName }: Props) {
                                                             rows={2}
                                                             maxLength={MAX_MESSAGE_LENGTH}
                                                             value={draft}
-                                                            placeholder="Say something kind…"
+                                                            placeholder={t('composer.placeholder')}
                                                             className="field max-h-36 min-h-[52px] resize-y"
                                                             onChange={(event) => {
                                                                 setDraft(event.target.value);
@@ -1502,21 +2581,21 @@ export default function Home({ appName }: Props) {
                                                     </div>
                                                     <button
                                                         type="button"
-                                                        onClick={() => void sendMessage()}
+                                                        onClick={sendMessage}
                                                         disabled={draft.trim() === ''}
                                                         className="btn-accent shrink-0 px-5 py-3"
                                                     >
-                                                        Send
+                                                        {t('composer.send')}
                                                     </button>
                                                 </div>
                                                 <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fog">
-                                                    <span>
-                                                        Enter sends · Shift+Enter for a new line · Links stay plain text
-                                                        and are never clickable.
-                                                    </span>
+                                                    <span>{t('composer.hint')}</span>
                                                     <span
                                                         className="ms-auto tabular-nums"
-                                                        aria-label={`${draft.length} of ${MAX_MESSAGE_LENGTH} characters used`}
+                                                        aria-label={t('composer.chars', {
+                                                            count: draft.length,
+                                                            max: MAX_MESSAGE_LENGTH,
+                                                        })}
                                                     >
                                                         {draft.length}/{MAX_MESSAGE_LENGTH}
                                                     </span>
@@ -1528,7 +2607,7 @@ export default function Home({ appName }: Props) {
                                                         disabled={busy}
                                                         className="btn-ghost"
                                                     >
-                                                        {busyAction === 'next' ? 'Finding next…' : 'Next stranger'}
+                                                        {busyAction === 'next' ? t('chat.nexting') : t('chat.next')}
                                                     </button>
                                                     <button
                                                         type="button"
@@ -1536,7 +2615,7 @@ export default function Home({ appName }: Props) {
                                                         disabled={busy}
                                                         className="btn-ghost"
                                                     >
-                                                        {busyAction === 'end' ? 'Ending…' : 'End chat'}
+                                                        {busyAction === 'end' ? t('chat.ending') : t('chat.end')}
                                                     </button>
                                                     <button
                                                         type="button"
@@ -1544,19 +2623,16 @@ export default function Home({ appName }: Props) {
                                                         disabled={busy}
                                                         className="btn-danger-ghost ms-auto"
                                                     >
-                                                        Report
+                                                        {t('chat.report')}
                                                     </button>
                                                 </div>
                                             </>
                                         )}
                                         <p className="mt-3.5 flex gap-2 text-xs leading-relaxed text-fog">
-                                            <span className="text-accent">
+                                            <span className="text-accent-text">
                                                 <ShieldIcon />
                                             </span>
-                                            <span>
-                                                Don&rsquo;t share personal info. No photos or files — text only. Leave
-                                                or report anytime; nothing here is saved to an account.
-                                            </span>
+                                            <span>{t('chat.safety')}</span>
                                         </p>
                                     </div>
                                 </>
@@ -1565,8 +2641,8 @@ export default function Home({ appName }: Props) {
                     </main>
 
                     <footer className="mt-8 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-fog/80">
-                        <p>{name} — anonymous text chat for adults. No accounts, no names, no chat history.</p>
-                        <p className="ms-auto">Your profile and filters live only in this browser.</p>
+                        <p>{t('footer.line', { name })}</p>
+                        <p className="ms-auto">{t('footer.browser')}</p>
                     </footer>
                 </div>
             </div>

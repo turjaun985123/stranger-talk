@@ -12,12 +12,19 @@ pub fn routes(route: &mut Router) {
     route
         .post("/chat/sessions", chat::join)
         .middleware(Throttle::per_minute(20).bucket("chat-join"))
-        .middleware(LimitBody::bytes(4096));
+        .middleware(LimitBody::bytes(8192));
     route.get("/chat/sessions/{id}/events", chat::events);
     route
         .post("/chat/sessions/{id}/search", chat::search)
         .middleware(Throttle::per_minute(20).bucket("chat-search"))
-        .middleware(LimitBody::bytes(4096));
+        .middleware(LimitBody::bytes(8192));
+    route
+        .post("/chat/sessions/{id}/poll", chat::poll)
+        .middleware(Throttle::per_minute(60).bucket("chat-poll"))
+        .middleware(LimitBody::bytes(1024));
+    route
+        .get("/chat/counts", chat::counts)
+        .middleware(Throttle::per_minute(60).bucket("chat-counts"));
     route
         .post("/chat/sessions/{id}/cancel", chat::cancel)
         .middleware(Throttle::per_minute(60).bucket("chat-actions"))
@@ -29,6 +36,10 @@ pub fn routes(route: &mut Router) {
     route
         .post("/chat/sessions/{id}/typing", chat::typing)
         .middleware(Throttle::per_minute(120).bucket("chat-typing"))
+        .middleware(LimitBody::bytes(1024));
+    route
+        .post("/chat/sessions/{id}/icebreaker", chat::icebreaker)
+        .middleware(Throttle::per_minute(20).bucket("chat-icebreaker"))
         .middleware(LimitBody::bytes(1024));
     route
         .post("/chat/sessions/{id}/next", chat::next)

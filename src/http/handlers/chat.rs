@@ -9,8 +9,10 @@ use laravel::http::sse::EventStream;
 use laravel::prelude::*;
 use serde_json::Value;
 
-use crate::chat::matching::{Filters, Gender, JoinRequest, ShownProfile, validate_join, validate_message};
-use crate::chat::store::{ChatError, ChatStore};
+use crate::chat::matching::{
+    Filters, Gender, JoinRequest, ShownProfile, ValidationError, validate_join, validate_message,
+};
+use crate::chat::store::{ChatError, ChatStore, ReportReason};
 
 #[laravel::input]
 #[validate(anyone)]
@@ -20,6 +22,12 @@ pub struct JoinInput {
     pub shown_gender: Option<String>,
     #[validate(min_value(18), max_value(99))]
     pub shown_age: Option<u8>,
+    #[validate(min_value(18), max_value(99))]
+    pub shown_age_min: Option<u8>,
+    #[validate(min_value(18), max_value(99))]
+    pub shown_age_max: Option<u8>,
+    #[validate(max_items(5), each(max_length(64)))]
+    pub shown_interests: Vec<String>,
     #[validate(one_of(["female", "male", "nonbinary", "other"]))]
     pub filter_gender: Option<String>,
     #[validate(min_value(18), max_value(99))]
@@ -37,6 +45,12 @@ pub struct SearchInput {
     pub shown_gender: Option<String>,
     #[validate(min_value(18), max_value(99))]
     pub shown_age: Option<u8>,
+    #[validate(min_value(18), max_value(99))]
+    pub shown_age_min: Option<u8>,
+    #[validate(min_value(18), max_value(99))]
+    pub shown_age_max: Option<u8>,
+    #[validate(max_items(5), each(max_length(64)))]
+    pub shown_interests: Vec<String>,
     #[validate(one_of(["female", "male", "nonbinary", "other"]))]
     pub filter_gender: Option<String>,
     #[validate(min_value(18), max_value(99))]
@@ -59,6 +73,14 @@ pub struct MessageInput {
     pub body: String,
 }
 
+#[laravel::input]
+#[validate(anyone)]
+pub struct ReportInput {
+    pub token: String,
+    #[validate(one_of(["spam", "harassment", "sexual_content", "underage_concern", "other"]))]
+    pub reason: Option<String>,
+}
+
 #[laravel::query]
 pub struct EventsQuery {
     pub token: String,
@@ -74,25 +96,44 @@ fn parse_gender(value: &Option<String>) -> Option<Gender> {
     }
 }
 
-fn join_request(
-    adult_confirmed: bool,
+/// The shown age arrives as an exact age, an age bucket (both bounds), or
+/// neither. A lone bucket bound is a validation error; the exact-vs-bucket
+/// conflict and bucket bounds are checked in `validate_join`.
+fn shown_profile(
     shown_gender: &Option<String>,
     shown_age: Option<u8>,
+    shown_age_min: Option<u8>,
+    shown_age_max: Option<u8>,
+) -> Result<ShownProfile, ChatError> {
+    let age_range = match (shown_age_min, shown_age_max) {
+        (Some(bucket_min), Some(bucket_max)) => Some((bucket_min, bucket_max)),
+        (None, None) => None,
+        _ => return Err(ChatError::Validation(ValidationError::AgeRangeIncomplete)),
+    };
+    Ok(ShownProfile {
+        gender: parse_gender(shown_gender),
+        age: shown_age,
+        age_range,
+    })
+}
+
+fn join_request(
+    adult_confirmed: bool,
+    shown: ShownProfile,
+    shown_interests: &[String],
     filter_gender: &Option<String>,
     age_min: u8,
     age_max: u8,
 ) -> Result<JoinRequest, ChatError> {
     Ok(validate_join(
         adult_confirmed,
-        ShownProfile {
-            gender: parse_gender(shown_gender),
-            age: shown_age,
-        },
+        shown,
         Filters {
             gender: parse_gender(filter_gender),
             age_min,
             age_max,
         },
+        shown_interests,
     )?)
 }
 
@@ -104,18 +145,26 @@ fn respond(result: Result<Value, ChatError>) -> laravel::Result<Json<Value>> {
 }
 
 pub async fn join(store: Inject<ChatStore>, Valid(input): Valid<JoinInput>) -> laravel::Result<Json<Value>> {
-    let request = match join_request(
-        input.adult_confirmed,
+    let request = shown_profile(
         &input.shown_gender,
         input.shown_age,
-        &input.filter_gender,
-        input.age_min,
-        input.age_max,
-    ) {
-        Ok(request) => request,
-        Err(error) => return respond(Err(error)),
-    };
-    Ok(Json(store.join(request)))
+        input.shown_age_min,
+        input.shown_age_max,
+    )
+    .and_then(|shown| {
+        join_request(
+            input.adult_confirmed,
+            shown,
+            &input.shown_interests,
+            &input.filter_gender,
+            input.age_min,
+            input.age_max,
+        )
+    });
+    match request {
+        Ok(request) => Ok(Json(store.join(request))),
+        Err(error) => respond(Err(error)),
+    }
 }
 
 pub async fn search(
@@ -123,18 +172,38 @@ pub async fn search(
     Params(id): Params<String>,
     Valid(input): Valid<SearchInput>,
 ) -> laravel::Result<Json<Value>> {
-    let request = match join_request(
-        input.adult_confirmed,
+    let request = shown_profile(
         &input.shown_gender,
         input.shown_age,
-        &input.filter_gender,
-        input.age_min,
-        input.age_max,
-    ) {
-        Ok(request) => request,
-        Err(error) => return respond(Err(error)),
-    };
-    respond(store.search(&id, &input.token, request))
+        input.shown_age_min,
+        input.shown_age_max,
+    )
+    .and_then(|shown| {
+        join_request(
+            input.adult_confirmed,
+            shown,
+            &input.shown_interests,
+            &input.filter_gender,
+            input.age_min,
+            input.age_max,
+        )
+    });
+    match request {
+        Ok(request) => respond(store.search(&id, &input.token, request)),
+        Err(error) => respond(Err(error)),
+    }
+}
+
+pub async fn poll(
+    store: Inject<ChatStore>,
+    Params(id): Params<String>,
+    Valid(input): Valid<TokenInput>,
+) -> laravel::Result<Json<Value>> {
+    respond(store.poll(&id, &input.token))
+}
+
+pub async fn counts(store: Inject<ChatStore>) -> laravel::Result<Json<Value>> {
+    Ok(Json(store.counts()))
 }
 
 pub async fn cancel(
@@ -165,6 +234,14 @@ pub async fn typing(
     respond(store.typing(&id, &input.token))
 }
 
+pub async fn icebreaker(
+    store: Inject<ChatStore>,
+    Params(id): Params<String>,
+    Valid(input): Valid<TokenInput>,
+) -> laravel::Result<Json<Value>> {
+    respond(store.icebreaker(&id, &input.token))
+}
+
 pub async fn next(
     store: Inject<ChatStore>,
     Params(id): Params<String>,
@@ -176,9 +253,16 @@ pub async fn next(
 pub async fn report(
     store: Inject<ChatStore>,
     Params(id): Params<String>,
-    Valid(input): Valid<TokenInput>,
+    Valid(input): Valid<ReportInput>,
 ) -> laravel::Result<Json<Value>> {
-    respond(store.report(&id, &input.token))
+    let reason = match &input.reason {
+        None => None,
+        Some(value) => match ReportReason::parse(value) {
+            Some(reason) => Some(reason),
+            None => return respond(Err(ChatError::Validation(ValidationError::InvalidReportReason))),
+        },
+    };
+    respond(store.report(&id, &input.token, reason))
 }
 
 pub async fn end(
