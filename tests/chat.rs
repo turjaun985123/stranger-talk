@@ -4,6 +4,8 @@ use serde_json::json;
 fn join_body() -> serde_json::Value {
     json!({
         "adult_confirmed": true,
+        "mode": "world",
+        "start_style": "filter",
         "shown_gender": null,
         "shown_age": null,
         "shown_age_min": null,
@@ -60,7 +62,7 @@ async fn counts_endpoint_reports_aggregates(app: Application) {
     app.get("/api/chat/counts")
         .await
         .assert_ok()
-        .assert_json_structure(json!(["online", "waiting"]))
+        .assert_json_structure(json!(["online", "waiting", "modes"]))
         .assert_json_path_where("online", |online: u64| online >= 1)
         .assert_json_path_where("waiting", |waiting: u64| waiting >= 1);
 }
@@ -95,4 +97,93 @@ async fn joining_with_interests_and_an_age_bucket_is_accepted(app: Application) 
         .await
         .assert_ok()
         .assert_json_structure(json!(["session_id", "token", "state", "partner", "counts"]));
+}
+
+#[laravel::test]
+async fn unknown_mode_is_rejected(app: Application) {
+    let mut body = join_body();
+    body["mode"] = json!("mars");
+    app.post("/api/chat/sessions").json(body).await.assert_status(422);
+}
+
+#[laravel::test]
+async fn unknown_start_style_is_rejected(app: Application) {
+    let mut body = join_body();
+    body["start_style"] = json!("anything");
+    app.post("/api/chat/sessions").json(body).await.assert_status(422);
+}
+
+#[laravel::test]
+async fn counts_are_reported_per_mode(app: Application) {
+    let mut body = join_body();
+    body["mode"] = json!("bangladesh");
+    app.post("/api/chat/sessions").json(body).await.assert_ok();
+    let counts = app.get("/api/chat/counts").await;
+    counts.assert_ok();
+    let body = counts.json();
+    assert!(body["modes"]["bangladesh"]["online"].as_u64().unwrap_or(0) >= 1);
+    assert!(body["modes"]["bangladesh"]["waiting"].as_u64().unwrap_or(0) >= 1);
+    assert!(body["modes"]["world"]["online"].is_number());
+    assert!(body["modes"]["world"]["waiting"].is_number());
+}
+
+#[laravel::test]
+async fn bangladesh_joiner_does_not_match_a_world_joiner(app: Application) {
+    let mut bd = join_body();
+    bd["mode"] = json!("bangladesh");
+    bd["start_style"] = json!("random");
+    app.post("/api/chat/sessions").json(bd).await.assert_ok();
+
+    let mut world = join_body();
+    world["start_style"] = json!("random");
+    let joined = app.post("/api/chat/sessions").json(world).await;
+    joined.assert_ok();
+    assert_eq!(joined.json()["state"], "searching");
+}
+
+#[laravel::test]
+async fn private_profile_never_satisfies_a_specific_filter(app: Application) {
+    // Private/skip path at the API boundary: no shown fields are sent.
+    app.post("/api/chat/sessions").json(join_body()).await.assert_ok();
+
+    let mut filtering = join_body();
+    filtering["shown_gender"] = json!("male");
+    filtering["filter_gender"] = json!("female");
+    let joined = app.post("/api/chat/sessions").json(filtering).await;
+    joined.assert_ok();
+    assert_eq!(joined.json()["state"], "searching");
+}
+
+#[laravel::test]
+async fn public_profile_satisfies_a_specific_filter(app: Application) {
+    let mut public = join_body();
+    public["shown_gender"] = json!("female");
+    public["shown_age"] = json!(25);
+    app.post("/api/chat/sessions").json(public).await.assert_ok();
+
+    let mut filtering = join_body();
+    filtering["shown_gender"] = json!("male");
+    filtering["filter_gender"] = json!("female");
+    let joined = app.post("/api/chat/sessions").json(filtering).await;
+    joined.assert_ok();
+    assert_eq!(joined.json()["state"], "matched");
+    assert_eq!(joined.json()["partner"]["gender"], "Female");
+    assert_eq!(joined.json()["partner"]["age"], 25);
+}
+
+#[laravel::test]
+async fn random_start_ignores_own_filters_at_the_api_boundary(app: Application) {
+    // She starts Random but the client still sends a female-only filter;
+    // the server must empty it, so a male stranger can match her.
+    let mut random = join_body();
+    random["start_style"] = json!("random");
+    random["shown_gender"] = json!("female");
+    random["filter_gender"] = json!("female");
+    app.post("/api/chat/sessions").json(random).await.assert_ok();
+
+    let mut partner = join_body();
+    partner["shown_gender"] = json!("male");
+    let joined = app.post("/api/chat/sessions").json(partner).await;
+    joined.assert_ok();
+    assert_eq!(joined.json()["state"], "matched");
 }

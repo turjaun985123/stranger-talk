@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::matching::{JoinRequest, ShownProfile, ValidationError, Waiting, common_interests, find_match};
+use super::matching::{JoinRequest, Mode, ShownProfile, ValidationError, Waiting, common_interests, find_match};
 
 const SESSION_IDLE_TTL: Duration = Duration::from_secs(10 * 60);
 const SEARCH_TTL: Duration = Duration::from_secs(10 * 60);
@@ -487,19 +487,40 @@ fn state_name(state: &State) -> &'static str {
 }
 
 /// `online` counts everyone connected, searching, or matched; `waiting`
-/// counts only those still searching.
+/// counts only those still searching. Totals plus per-mode aggregates —
+/// mode is the self-selected pool, never an inferred location.
 fn counts_json(inner: &Inner) -> Value {
-    let online = inner
-        .sessions
-        .values()
-        .filter(|session| session.connected || session.state != State::Idle)
-        .count();
-    let waiting = inner
-        .sessions
-        .values()
-        .filter(|session| session.state == State::Searching)
-        .count();
-    json!({ "online": online, "waiting": waiting })
+    fn tally<'a>(sessions: impl Iterator<Item = &'a Session>) -> (usize, usize) {
+        let mut online = 0;
+        let mut waiting = 0;
+        for session in sessions {
+            if session.connected || session.state != State::Idle {
+                online += 1;
+            }
+            if session.state == State::Searching {
+                waiting += 1;
+            }
+        }
+        (online, waiting)
+    }
+    let (online, waiting) = tally(inner.sessions.values());
+    let mode_counts = |mode: Mode| {
+        let (online, waiting) = tally(
+            inner
+                .sessions
+                .values()
+                .filter(|session| session.request.as_ref().is_some_and(|request| request.mode == mode)),
+        );
+        json!({ "online": online, "waiting": waiting })
+    };
+    json!({
+        "online": online,
+        "waiting": waiting,
+        "modes": {
+            "world": mode_counts(Mode::World),
+            "bangladesh": mode_counts(Mode::Bangladesh),
+        },
+    })
 }
 
 /// What one side may see of the other: shown profile fields plus the
@@ -654,15 +675,23 @@ fn sweep(inner: &mut Inner) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chat::matching::{Filters, Gender, ShownProfile, validate_join};
+    use crate::chat::matching::{Filters, Gender, Mode, ShownProfile, StartStyle, validate_join};
 
     fn request() -> JoinRequest {
-        validate_join(true, ShownProfile::default(), Filters::default(), &[]).unwrap()
+        validate_join(
+            true,
+            Mode::World,
+            StartStyle::Filter,
+            ShownProfile::default(),
+            Filters::default(),
+            &[],
+        )
+        .unwrap()
     }
 
     fn request_with(shown: ShownProfile, interests: &[&str]) -> JoinRequest {
         let raw: Vec<String> = interests.iter().map(|tag| (*tag).to_owned()).collect();
-        validate_join(true, shown, Filters::default(), &raw).unwrap()
+        validate_join(true, Mode::World, StartStyle::Filter, shown, Filters::default(), &raw).unwrap()
     }
 
     fn join(store: &ChatStore) -> (String, String, Value) {
@@ -692,6 +721,8 @@ mod tests {
         let store = ChatStore::new();
         let shown = validate_join(
             true,
+            Mode::World,
+            StartStyle::Filter,
             ShownProfile {
                 gender: Some(Gender::Female),
                 age: None,
@@ -773,13 +804,25 @@ mod tests {
     #[test]
     fn counts_track_online_and_waiting_through_a_match() {
         let store = ChatStore::new();
-        assert_eq!(store.counts(), json!({ "online": 0, "waiting": 0 }));
+        assert_eq!(
+            store.counts(),
+            json!({ "online": 0, "waiting": 0, "modes": { "world": { "online": 0, "waiting": 0 }, "bangladesh": { "online": 0, "waiting": 0 } } })
+        );
         let (_, _, first) = join(&store);
-        assert_eq!(first["counts"], json!({ "online": 1, "waiting": 1 }));
+        assert_eq!(
+            first["counts"],
+            json!({ "online": 1, "waiting": 1, "modes": { "world": { "online": 1, "waiting": 1 }, "bangladesh": { "online": 0, "waiting": 0 } } })
+        );
         let (_, _, second) = join(&store);
         assert_eq!(second["state"], "matched");
-        assert_eq!(second["counts"], json!({ "online": 2, "waiting": 0 }));
-        assert_eq!(store.counts(), json!({ "online": 2, "waiting": 0 }));
+        assert_eq!(
+            second["counts"],
+            json!({ "online": 2, "waiting": 0, "modes": { "world": { "online": 2, "waiting": 0 }, "bangladesh": { "online": 0, "waiting": 0 } } })
+        );
+        assert_eq!(
+            store.counts(),
+            json!({ "online": 2, "waiting": 0, "modes": { "world": { "online": 2, "waiting": 0 }, "bangladesh": { "online": 0, "waiting": 0 } } })
+        );
     }
 
     #[test]
@@ -802,7 +845,10 @@ mod tests {
         let polled = store.poll(&a_id, &a_token).unwrap();
         assert_eq!(polled["state"], "matched");
         assert_eq!(polled["partner"]["common_interests"], json!(["music"]));
-        assert_eq!(polled["counts"], json!({ "online": 2, "waiting": 0 }));
+        assert_eq!(
+            polled["counts"],
+            json!({ "online": 2, "waiting": 0, "modes": { "world": { "online": 2, "waiting": 0 }, "bangladesh": { "online": 0, "waiting": 0 } } })
+        );
     }
 
     #[test]
@@ -813,7 +859,10 @@ mod tests {
         let (b_id, b_token, second) = join_with(&store, request_with(ShownProfile::default(), &["music"]));
         // No common interest and both just started waiting: held back.
         assert_eq!(second["state"], "searching");
-        assert_eq!(second["counts"], json!({ "online": 2, "waiting": 2 }));
+        assert_eq!(
+            second["counts"],
+            json!({ "online": 2, "waiting": 2, "modes": { "world": { "online": 2, "waiting": 2 }, "bangladesh": { "online": 0, "waiting": 0 } } })
+        );
 
         let (seq_before, since_before) = {
             let inner = store.lock();
@@ -840,7 +889,10 @@ mod tests {
         let polled = store.poll(&b_id, &b_token).unwrap();
         assert_eq!(polled["state"], "matched");
         assert_eq!(polled["partner"]["common_interests"], json!([]));
-        assert_eq!(polled["counts"], json!({ "online": 2, "waiting": 0 }));
+        assert_eq!(
+            polled["counts"],
+            json!({ "online": 2, "waiting": 0, "modes": { "world": { "online": 2, "waiting": 0 }, "bangladesh": { "online": 0, "waiting": 0 } } })
+        );
     }
 
     #[test]
@@ -889,5 +941,55 @@ mod tests {
         store.report(&a_id, &a_token, Some(ReportReason::Spam)).unwrap();
         assert_eq!(store.report_count_for(ReportReason::Spam), 1);
         assert_eq!(store.report_count_for(ReportReason::Harassment), 0);
+    }
+
+    #[test]
+    fn bangladesh_and_world_pools_never_mix_and_counts_split_by_mode() {
+        let store = ChatStore::new();
+        let bd_request = validate_join(
+            true,
+            Mode::Bangladesh,
+            StartStyle::Random,
+            ShownProfile::default(),
+            Filters::default(),
+            &[],
+        )
+        .unwrap();
+        let (_, _, first) = join_with(&store, bd_request);
+        assert_eq!(first["state"], "searching");
+        assert_eq!(
+            first["counts"]["modes"]["bangladesh"],
+            json!({ "online": 1, "waiting": 1 })
+        );
+        assert_eq!(first["counts"]["modes"]["world"], json!({ "online": 0, "waiting": 0 }));
+
+        // A World joiner does not match the waiting Bangladesh stranger.
+        let (_, _, second) = join(&store);
+        assert_eq!(second["state"], "searching");
+        assert_eq!(second["counts"]["online"], 2);
+        assert_eq!(second["counts"]["waiting"], 2);
+        assert_eq!(second["counts"]["modes"]["world"], json!({ "online": 1, "waiting": 1 }));
+        assert_eq!(
+            second["counts"]["modes"]["bangladesh"],
+            json!({ "online": 1, "waiting": 1 })
+        );
+
+        // A second Bangladesh joiner matches inside the Bangladesh pool.
+        let bd_request = validate_join(
+            true,
+            Mode::Bangladesh,
+            StartStyle::Random,
+            ShownProfile::default(),
+            Filters::default(),
+            &[],
+        )
+        .unwrap();
+        let (_, _, third) = join_with(&store, bd_request);
+        assert_eq!(third["state"], "matched");
+        assert_eq!(
+            third["counts"]["modes"]["bangladesh"],
+            json!({ "online": 2, "waiting": 0 })
+        );
+        assert_eq!(third["counts"]["modes"]["world"], json!({ "online": 1, "waiting": 1 }));
     }
 }

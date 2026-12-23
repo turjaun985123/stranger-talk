@@ -1,19 +1,18 @@
 # StrangerTalk
 
 Anonymous text chat with a stranger. **No login, no register, no account.**
-You may optionally save a gender, age, and up to five interests in your own
-browser, choose whether each one is shown, and filter who you want to talk
-to by gender and age range. Adults only (18+). English and Bangla UI,
-dark and light themes.
+One page, three steps: pick a mode (**World** or **Bangladesh** — separate
+pools), **Skip** the optional gender/age form or **Save** it in your own
+browser and choose **Public** or **Private**, then start **Random** or with
+**Filter** (gender, age range, interests). Adults only (18+). English and
+Bangla UI, dark and light themes.
 
-> **Status:** Wave 1 is on `main`, CI green (run 51340754366, both jobs,
-> 28 tests passed). Wave 2 (polish + more features: interests matching,
-> live counts, searching timer with relax suggestions, icebreakers, emoji,
-> timestamps, match alerts, age display modes, themes, EN/BN, clear-all,
-> personal-info send warning, report reasons, PWA identity) lives on the
-> `wave-2-polish` branch and is **unverified until its own CI is green**;
-> merging it to `main` is the owner's gate. A real two-browser chat and
-> the design verdict remain human checks either way.
+> **Status:** Waves 1–2 are on `main` (Wave 2 merged via PR #2, main CI
+> run 51344008875 green, 47 tests passed). Wave 3 (World/Bangladesh modes
+> + one-page Skip/Save → Public/Private → Random/Filter flow) lives on the
+> `wave-3-modes-flow` branch and is **unverified until its own CI is
+> green**; merging it to `main` is the owner's gate. A real two-browser
+> chat and the design verdict remain human checks either way.
 
 ## Versions
 
@@ -30,35 +29,55 @@ verification in this project. GitHub Actions CI is the only judge.
 
 ## Privacy model
 
-- **Profile lives in your browser only.** Gender, age, age display mode,
-  and the show toggles are saved in `localStorage`
-  (`strangertalk:profile:v1`) only when you press *Save in this browser*,
-  and *Clear saved profile* removes them immediately, any time. Filters
-  (`strangertalk:filters:v1`), interests (`strangertalk:interests:v1`),
-  and settings — theme, language, match alerts —
-  (`strangertalk:settings:v1`) are kept separately.
-  *Clear all my browser data* in Settings removes all four keys (plus the
-  session-only 18+ confirmation) in one action.
-- **Hidden means never sent.** A field you chose not to show is not sent
-  to the server at all — the server cannot leak what it never received.
-  Only shown fields travel, ephemerally, for matching and display. The
-  same law covers interests: with the share toggle off (the default),
-  your tags never leave the browser and matching ignores them.
-- **Age range mode sends only the bucket.** Showing your age as a range
-  (e.g. 25–29) sends just that bucket; your exact age stays in the
-  browser. Matching is conservative: a bucket only satisfies an age
-  filter when the whole bucket lies inside it.
+- **Profile lives in your browser only.** Gender, age, and the
+  Public/Private choice are saved in `localStorage`
+  (`strangertalk:profile:v1`) only when you press *Save*, and *Clear saved
+  profile* removes them immediately, any time. **Skip** saves nothing.
+  Filters (`strangertalk:filters:v1`), interests
+  (`strangertalk:interests:v1`), and settings — mode, Random/Filter
+  choice, theme, language, match alerts — (`strangertalk:settings:v1`)
+  are kept separately. *Clear all my browser data* in Settings removes
+  all four keys (plus the session-only 18+ confirmation) in one action.
+  Wave 1/2 saved profiles migrate: public only when every saved field was
+  already shown; a mixed shown/hidden profile becomes Private (the safer
+  side) until the user chooses again.
+- **Private (or skipped) means never sent.** Private gender/age is not
+  sent to the server at all — the server cannot leak what it never
+  received, your partner sees "Not shared", and a partner's specific
+  gender/age filter will not match you. **Public** sends gender and age
+  ephemerally for matching and display, and can satisfy the partner's
+  filters. The same law covers interests: with the share toggle off (the
+  default), your tags never leave the browser and matching ignores them.
+- **Public age range sends only the bucket.** Under Public you may show
+  exact age or a range (e.g. 25–29); range sends just that bucket, your
+  exact age stays in the browser. Matching is conservative: a bucket
+  only satisfies an age filter when the whole bucket lies inside it.
+- **Mode is self-selected, never tracked.** World/Bangladesh is a pool
+  choice stored in your browser settings and sent ephemerally with the
+  join so the server can partition matching. No IP geolocation, no
+  location inference, nothing persisted. Choosing Bangladesh defaults
+  the UI language to Bangla only if you have never picked a language
+  yourself.
 - **Nothing is stored server-side.** There is no database, no user table,
   no chat log. Sessions, rooms, and messages exist only in server memory
   and vanish on restart or disconnect. Reports are counted by reason
   category only, without chat content or profile data. The live
-  online/waiting counts are bare aggregates.
+  online/waiting counts (totals and per mode) are bare aggregates.
 - Your partner sees shown gender/age as chips (exact age, an age range,
   or "Not shared") and only the interests you have **in common** — never
   your full tag list.
 
 ## Matching rules
 
+- **Mode pools are hard-partitioned:** Bangladesh only matches
+  Bangladesh, World only matches World — checked before everything else.
+  Live counts are reported per mode (plus totals) as bare aggregates.
+- **Random vs Filter:** Random means no filters of your own — the server
+  empties any filters/interests the client sends, so it cannot be faked
+  into a filtered search. Random never bypasses the partner's filters:
+  you still only match someone whose filters your public profile
+  satisfies (or who also chose Random/anyone). Filter applies your
+  gender/age filters and interests preference as below.
 - Mutual compatibility: you match only if the stranger's **shown**
   attributes satisfy your filters **and** your shown attributes satisfy
   theirs.
@@ -152,10 +171,13 @@ Deploy as one process behind HTTPS. `APP_DEBUG=false` in production.
 
 1. Wave 1 (on `main`, CI green run 51340754366): text chat, optional
    browser-only profile, gender/age filters, next/end/report.
-2. Wave 2 (branch `wave-2-polish`, merge is the owner's gate): interests
-   matching with 15s fallback, live counts, searching timer + relax
-   suggestions, icebreakers, emoji/timestamps/match alerts, age display
-   exact/range/hidden, dark/light theme, EN/BN UI, clear-all browser
-   data, personal-info send warning, report reasons, logo/PWA/SEO.
-3. Later, on the owner's word: deployment, voice/video chat (WebRTC),
+2. Wave 2 (merged to `main` via PR #2, main CI green run 51344008875):
+   interests matching with 15s fallback, live counts, searching timer +
+   relax suggestions, icebreakers, emoji/timestamps/match alerts, age
+   display exact/range/hidden, dark/light theme, EN/BN UI, clear-all
+   browser data, personal-info send warning, report reasons, logo/PWA/SEO.
+3. Wave 3 (branch `wave-3-modes-flow`, merge is the owner's gate):
+   World/Bangladesh mode pools, one-page Skip/Save → Public/Private →
+   Random/Filter start flow, per-mode counts.
+4. Later, on the owner's word: deployment, voice/video chat (WebRTC),
    then scaling state beyond one process if real usage demands it.
