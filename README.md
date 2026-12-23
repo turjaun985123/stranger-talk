@@ -167,6 +167,29 @@ cargo run --release
 No database setup, migrations, queue worker, or Reverb server is needed.
 Deploy as one process behind HTTPS. `APP_DEBUG=false` in production.
 
+## Hosting (CI-built artifact)
+
+Hosting never uses a local build. The `Host artifact` GitHub Actions
+workflow (`.github/workflows/host-artifact.yml`, on push to `main` and
+manual dispatch) builds the frontend and the release binary on Rust
+1.100.1 and uploads `stranger-talk-<sha>.tar.gz` (+ `.sha256`) containing
+exactly what the framework deployment guide requires beside the binary:
+`stranger-talk`, `public/` (including `public/build/`), `resources/views/`,
+`storage/`, `.env.example`, and a `BUILD_INFO` with the commit and run id.
+
+To host a bundle: unpack it outside the checkout, create `.env` from
+`.env.example` with `APP_ENV=production`, `APP_DEBUG=false`,
+`APP_URL=https://<your-domain>`, and an `APP_KEY` from
+`./stranger-talk key:generate --show` (never commit `.env` or print the
+key). The binary listens on `127.0.0.1:8000` by default
+(`SERVER_HOST`/`SERVER_PORT` override); run it from the bundle directory
+under a process manager, behind HTTPS. Current live hosting runs this
+bundle on the owner's VM behind an ngrok static domain forwarding port
+8000, supervised with a `recover.sh` in the host directory
+(`~/workspace/stranger-talk-host/`, outside this repo) that restarts the
+app and tunnel. Secrets (APP_KEY, ngrok token) live only in that host
+directory, never in this repo.
+
 ## Roadmap
 
 1. Wave 1 (on `main`, CI green run 51340754366): text chat, optional
@@ -176,8 +199,10 @@ Deploy as one process behind HTTPS. `APP_DEBUG=false` in production.
    relax suggestions, icebreakers, emoji/timestamps/match alerts, age
    display exact/range/hidden, dark/light theme, EN/BN UI, clear-all
    browser data, personal-info send warning, report reasons, logo/PWA/SEO.
-3. Wave 3 (branch `wave-3-modes-flow`, merge is the owner's gate):
-   World/Bangladesh mode pools, one-page Skip/Save → Public/Private →
-   Random/Filter start flow, per-mode counts.
-4. Later, on the owner's word: deployment, voice/video chat (WebRTC),
-   then scaling state beyond one process if real usage demands it.
+3. Wave 3 (merged to `main` via PR #3): World/Bangladesh mode pools,
+   one-page Skip/Save → Public/Private → Random/Filter start flow,
+   per-mode counts.
+4. Hosting: CI-built artifact bundle behind the owner's ngrok static
+   domain (see Hosting above).
+5. Later, on the owner's word: voice/video chat (WebRTC), then scaling
+   state beyond one process if real usage demands it.
