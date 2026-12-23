@@ -383,12 +383,28 @@ function applySettingsToDocument(settings: Settings): void {
     document.documentElement.lang = settings.language;
 }
 
-interface ApiMessages {
-    network: string;
-    http: string;
+/** A status banner: an i18n key rendered in the *current* UI language (so
+ * toggling EN/BN re-translates a visible toast), or verbatim text for
+ * server messages, which are shown exactly as returned, never translated. */
+type BannerMessage = { key: string; vars?: TranslateVars } | { verbatim: string };
+
+class ApiError extends Error {
+    readonly banner: BannerMessage;
+
+    constructor(banner: BannerMessage) {
+        super('verbatim' in banner ? banner.verbatim : banner.key);
+        this.banner = banner;
+    }
 }
 
-async function api<T>(path: string, body: Record<string, unknown>, messages: ApiMessages): Promise<T> {
+/** Banner for a caught error: API banners pass through, anything else is verbatim. */
+function errorBanner(caught: unknown, fallbackKey: string): BannerMessage {
+    if (caught instanceof ApiError) return caught.banner;
+    if (caught instanceof Error) return { verbatim: caught.message };
+    return { key: fallbackKey };
+}
+
+async function api<T>(path: string, body: Record<string, unknown>): Promise<T> {
     let response: Response;
     try {
         response = await fetch(path, {
@@ -397,7 +413,7 @@ async function api<T>(path: string, body: Record<string, unknown>, messages: Api
             body: JSON.stringify(body),
         });
     } catch {
-        throw new Error(messages.network);
+        throw new ApiError({ key: 'error.network' });
     }
     const text = await response.text();
     let data: unknown = null;
@@ -408,11 +424,15 @@ async function api<T>(path: string, body: Record<string, unknown>, messages: Api
     }
     if (!response.ok) {
         // Server messages are shown exactly as returned, never translated.
-        const message =
+        const serverMessage =
             typeof data === 'object' && data !== null && typeof (data as Record<string, unknown>).message === 'string'
                 ? ((data as Record<string, unknown>).message as string)
-                : messages.http.replace('{status}', String(response.status));
-        throw new Error(message);
+                : null;
+        throw new ApiError(
+            serverMessage !== null
+                ? { verbatim: serverMessage }
+                : { key: 'error.http', vars: { status: response.status } },
+        );
     }
     return data as T;
 }
@@ -606,7 +626,7 @@ export default function Home({ appName }: Props) {
     const [filterMaxText, setFilterMaxText] = useState(String(MAX_AGE));
     const [interests, setInterests] = useState<Interests>({ tags: [], share: false });
     const [interestDraft, setInterestDraft] = useState('');
-    const [interestError, setInterestError] = useState<string | null>(null);
+    const [interestError, setInterestError] = useState<BannerMessage | null>(null);
     const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
     const [counts, setCounts] = useState<Counts | null>(null);
     const [searchElapsed, setSearchElapsed] = useState(0);
@@ -620,8 +640,8 @@ export default function Home({ appName }: Props) {
     const [messages, setMessages] = useState<ChatMessage[]>([]);
     const [draft, setDraft] = useState('');
     const [partnerTyping, setPartnerTyping] = useState(false);
-    const [notice, setNotice] = useState<string | null>(null);
-    const [error, setError] = useState<string | null>(null);
+    const [notice, setNotice] = useState<BannerMessage | null>(null);
+    const [error, setError] = useState<BannerMessage | null>(null);
     const [busyAction, setBusyAction] = useState<string | null>(null);
     const [confirmingReport, setConfirmingReport] = useState(false);
     const [profileSaved, setProfileSaved] = useState(false);
@@ -658,7 +678,11 @@ export default function Home({ appName }: Props) {
         [settings.language],
     );
 
-    const apiMessages = useCallback((): ApiMessages => ({ network: t('error.network'), http: t('error.http') }), [t]);
+    /** Render a banner in the current language; verbatim server text passes through. */
+    const bannerText = useCallback(
+        (banner: BannerMessage) => ('verbatim' in banner ? banner.verbatim : t(banner.key, banner.vars)),
+        [t],
+    );
 
     const setPhase = useCallback((next: Phase) => {
         if (next === 'searching' && phaseRef.current !== 'searching') {
@@ -892,10 +916,10 @@ export default function Home({ appName }: Props) {
             clearTyping();
             setConfirmingReport(false);
             setPersonalInfoWarning(false);
-            setNotice(t(partnerLeftKey(reason)));
+            setNotice({ key: partnerLeftKey(reason) });
             setPhase('partner_left');
         },
-        [clearTyping, setPhase, t],
+        [clearTyping, setPhase],
     );
 
     const applyCounts = useCallback((next: Counts | null | undefined) => {
@@ -949,7 +973,7 @@ export default function Home({ appName }: Props) {
                     enterPartnerLeft('disconnected');
                 } else if (phaseRef.current === 'searching') {
                     setPhase('lobby');
-                    setNotice(t('notice.connectionClosed'));
+                    setNotice({ key: 'notice.connectionClosed' });
                 }
                 return;
             }
@@ -988,7 +1012,7 @@ export default function Home({ appName }: Props) {
                 case 'search_timeout':
                     setPartner(null);
                     setPhase('lobby');
-                    setNotice(t('notice.noMatch'));
+                    setNotice({ key: 'notice.noMatch' });
                     break;
                 case 'state':
                     applyCounts(event.counts);
@@ -1014,7 +1038,7 @@ export default function Home({ appName }: Props) {
                     break;
             }
         },
-        [appendIcebreaker, appendMessage, applyCounts, clearTyping, enterMatched, enterPartnerLeft, setPhase, t],
+        [appendIcebreaker, appendMessage, applyCounts, clearTyping, enterMatched, enterPartnerLeft, setPhase],
     );
 
     const openEventSource = useCallback(
@@ -1038,7 +1062,7 @@ export default function Home({ appName }: Props) {
         async (bodyOverride?: JoinBody) => {
             const body = bodyOverride ?? joinBodyRef.current;
             if (!body) {
-                setError(t('error.fixFields'));
+                setError({ key: 'error.fixFields' });
                 return;
             }
             setError(null);
@@ -1052,14 +1076,13 @@ export default function Home({ appName }: Props) {
             try {
                 const existing = sessionRef.current;
                 if (existing) {
-                    const data = await api<StateResponse>(
-                        sessionPath(existing, 'search'),
-                        { ...body, token: existing.token },
-                        apiMessages(),
-                    );
+                    const data = await api<StateResponse>(sessionPath(existing, 'search'), {
+                        ...body,
+                        token: existing.token,
+                    });
                     applyStateResponse(data);
                 } else {
-                    const data = await api<JoinResponse>('/api/chat/sessions', { ...body }, apiMessages());
+                    const data = await api<JoinResponse>('/api/chat/sessions', { ...body });
                     const session: Session = { id: data.session_id, token: data.token };
                     sessionRef.current = session;
                     leftRef.current = false;
@@ -1068,12 +1091,12 @@ export default function Home({ appName }: Props) {
                 }
             } catch (caught) {
                 setPhase('lobby');
-                setError(caught instanceof Error ? caught.message : t('error.startFailed'));
+                setError(errorBanner(caught, 'error.startFailed'));
             } finally {
                 setBusyAction(null);
             }
         },
-        [apiMessages, applyStateResponse, clearTyping, openEventSource, setPhase, t],
+        [applyStateResponse, clearTyping, openEventSource, setPhase],
     );
 
     useEffect(() => {
@@ -1083,20 +1106,20 @@ export default function Home({ appName }: Props) {
     const startSearch = useCallback(() => {
         primeAudio();
         if (!adultConfirmed) {
-            setError(t('error.confirmAdult'));
+            setError({ key: 'error.confirmAdult' });
             return;
         }
         if (!flowReady) {
-            setError(t('error.finishProfileStep'));
+            setError({ key: 'error.finishProfileStep' });
             return;
         }
         if (!inputsValid) {
-            setError(t('error.fixFields'));
+            setError({ key: 'error.fixFields' });
             return;
         }
         reconcileSearchRef.current = false;
         void performSearch();
-    }, [adultConfirmed, flowReady, inputsValid, performSearch, primeAudio, t]);
+    }, [adultConfirmed, flowReady, inputsValid, performSearch, primeAudio]);
 
     const runSessionAction = useCallback(
         async (action: string, onSuccess: (data: StateResponse) => void, extraBody?: Record<string, unknown>) => {
@@ -1108,29 +1131,28 @@ export default function Home({ appName }: Props) {
             setError(null);
             setBusyAction(action);
             try {
-                const data = await api<StateResponse>(
-                    sessionPath(session, action),
-                    { token: session.token, ...extraBody },
-                    apiMessages(),
-                );
+                const data = await api<StateResponse>(sessionPath(session, action), {
+                    token: session.token,
+                    ...extraBody,
+                });
                 applyCounts(data.counts);
                 onSuccess(data);
             } catch (caught) {
-                setError(caught instanceof Error ? caught.message : t('error.actionFailed'));
+                setError(errorBanner(caught, 'error.actionFailed'));
             } finally {
                 setBusyAction(null);
             }
         },
-        [apiMessages, applyCounts, setPhase, t],
+        [applyCounts, setPhase],
     );
 
     const cancelSearch = useCallback(() => {
         void runSessionAction('cancel', () => {
             setPartner(null);
             setPhase('lobby');
-            setNotice(t('notice.searchCancelled'));
+            setNotice({ key: 'notice.searchCancelled' });
         });
-    }, [runSessionAction, setPhase, t]);
+    }, [runSessionAction, setPhase]);
 
     const nextStranger = useCallback(() => {
         primeAudio();
@@ -1165,9 +1187,9 @@ export default function Home({ appName }: Props) {
             setPersonalInfoWarning(false);
             clearTyping();
             setPhase('lobby');
-            setNotice(t('notice.chatEnded'));
+            setNotice({ key: 'notice.chatEnded' });
         });
-    }, [clearTyping, runSessionAction, setPhase, t]);
+    }, [clearTyping, runSessionAction, setPhase]);
 
     const reportStranger = useCallback(() => {
         void runSessionAction(
@@ -1180,11 +1202,11 @@ export default function Home({ appName }: Props) {
                 setPersonalInfoWarning(false);
                 clearTyping();
                 setPhase('lobby');
-                setNotice(t('notice.reported'));
+                setNotice({ key: 'notice.reported' });
             },
             { reason: reportReason },
         );
-    }, [clearTyping, reportReason, runSessionAction, setPhase, t]);
+    }, [clearTyping, reportReason, runSessionAction, setPhase]);
 
     const backToLobby = useCallback(() => {
         setPartner(null);
@@ -1206,18 +1228,14 @@ export default function Home({ appName }: Props) {
             const optimisticId = appendMessage('me', body);
             setDraft('');
             try {
-                await api<StateResponse>(
-                    sessionPath(session, 'messages'),
-                    { token: session.token, body },
-                    apiMessages(),
-                );
+                await api<StateResponse>(sessionPath(session, 'messages'), { token: session.token, body });
             } catch (caught) {
                 setMessages((previous) => previous.filter((message) => message.id !== optimisticId));
                 setDraft(body);
-                setError(caught instanceof Error ? caught.message : t('error.sendFailed'));
+                setError(errorBanner(caught, 'error.sendFailed'));
             }
         },
-        [apiMessages, appendMessage, t],
+        [appendMessage],
     );
 
     const sendMessage = useCallback(() => {
@@ -1247,20 +1265,16 @@ export default function Home({ appName }: Props) {
         setError(null);
         setBusyAction('icebreaker');
         try {
-            const data = await api<IcebreakerResponse>(
-                sessionPath(session, 'icebreaker'),
-                { token: session.token },
-                apiMessages(),
-            );
+            const data = await api<IcebreakerResponse>(sessionPath(session, 'icebreaker'), { token: session.token });
             if (typeof data.prompt === 'string') {
                 appendIcebreaker(data.prompt_id, data.prompt);
             }
         } catch (caught) {
-            setError(caught instanceof Error ? caught.message : t('error.actionFailed'));
+            setError(errorBanner(caught, 'error.actionFailed'));
         } finally {
             setBusyAction(null);
         }
-    }, [apiMessages, appendIcebreaker, icebreakerCooldown, t]);
+    }, [appendIcebreaker, icebreakerCooldown]);
 
     const notifyTyping = useCallback(() => {
         const session = sessionRef.current;
@@ -1353,11 +1367,7 @@ export default function Home({ appName }: Props) {
             }
             pollInFlightRef.current = true;
             try {
-                const data = await api<StateResponse>(
-                    sessionPath(session, 'poll'),
-                    { token: session.token },
-                    apiMessages(),
-                );
+                const data = await api<StateResponse>(sessionPath(session, 'poll'), { token: session.token });
                 if (sessionRef.current !== session || phaseRef.current !== 'searching') {
                     return; // cancelled or matched while the poll was in flight
                 }
@@ -1373,7 +1383,7 @@ export default function Home({ appName }: Props) {
         };
         const timer = window.setInterval(() => void poll(), 3000);
         return () => window.clearInterval(timer);
-    }, [apiMessages, applyCounts, enterMatched, phase]);
+    }, [applyCounts, enterMatched, phase]);
 
     // Live online/waiting counts in the lobby.
     useEffect(() => {
@@ -1455,15 +1465,15 @@ export default function Home({ appName }: Props) {
     const saveProfile = useCallback(() => {
         const age = parseAgeText(profileAgeText);
         if (!age.valid) {
-            setError(t('error.ageInvalid', { min: MIN_AGE, max: MAX_AGE }));
+            setError({ key: 'error.ageInvalid', vars: { min: MIN_AGE, max: MAX_AGE } });
             return;
         }
         if (profile.gender === null && age.age === null) {
-            setError(t('error.profileEmpty'));
+            setError({ key: 'error.profileEmpty' });
             return;
         }
         if (!persistProfile(profile.visibility, profile.ageDisplay)) {
-            setError(t('error.storageSave'));
+            setError({ key: 'error.storageSave' });
             return;
         }
         setError(null);
@@ -1471,30 +1481,30 @@ export default function Home({ appName }: Props) {
         window.setTimeout(() => setProfileSaved(false), 3000);
         setProfileStep('visibility');
         focusById('visibility-heading');
-    }, [focusById, persistProfile, profile.ageDisplay, profile.gender, profile.visibility, profileAgeText, t]);
+    }, [focusById, persistProfile, profile.ageDisplay, profile.gender, profile.visibility, profileAgeText]);
 
     /** Picking Public/Private stores the choice; Continue confirms it. */
     const chooseVisibility = useCallback(
         (visibility: Visibility) => {
             setProfile((previous) => ({ ...previous, visibility }));
             if (!persistProfile(visibility, profile.ageDisplay)) {
-                setError(t('error.storageSave'));
+                setError({ key: 'error.storageSave' });
             }
         },
-        [persistProfile, profile.ageDisplay, t],
+        [persistProfile, profile.ageDisplay],
     );
 
     const confirmVisibility = useCallback(() => {
         if (!persistProfile(profile.visibility, profile.ageDisplay)) {
-            setError(t('error.storageSave'));
+            setError({ key: 'error.storageSave' });
             return;
         }
         setProfileDecision('saved');
         setProfileStep('done');
         setError(null);
-        setNotice(t(profile.visibility === 'public' ? 'notice.profilePublic' : 'notice.profilePrivate'));
+        setNotice({ key: profile.visibility === 'public' ? 'notice.profilePublic' : 'notice.profilePrivate' });
         focusById('start-heading');
-    }, [focusById, persistProfile, profile.ageDisplay, profile.visibility, t]);
+    }, [focusById, persistProfile, profile.ageDisplay, profile.visibility]);
 
     const chooseAgeDisplay = useCallback(
         (ageDisplay: AgeDisplay) => {
@@ -1515,9 +1525,9 @@ export default function Home({ appName }: Props) {
         setProfileDecision('skipped');
         setProfileStep('done');
         setError(null);
-        setNotice(t('notice.profileSkipped'));
+        setNotice({ key: 'notice.profileSkipped' });
         focusById('start-heading');
-    }, [focusById, t]);
+    }, [focusById]);
 
     const editProfile = useCallback(() => {
         setProfileStep('form');
@@ -1549,8 +1559,8 @@ export default function Home({ appName }: Props) {
         setProfileSaved(false);
         setProfileDecision('undecided');
         setProfileStep('form');
-        setNotice(t('notice.profileCleared'));
-    }, [t]);
+        setNotice({ key: 'notice.profileCleared' });
+    }, []);
 
     const persistFilters = useCallback((gender: GenderValue | null, minText: string, maxText: string) => {
         const min = parseAgeText(minText);
@@ -1573,8 +1583,8 @@ export default function Home({ appName }: Props) {
         } catch {
             /* form is already reset */
         }
-        setNotice(t('notice.filtersCleared'));
-    }, [t]);
+        setNotice({ key: 'notice.filtersCleared' });
+    }, []);
 
     /**
      * One-tap relax while searching: cancel the current search, widen the
@@ -1596,18 +1606,14 @@ export default function Home({ appName }: Props) {
             setError(null);
             setBusyAction('relax');
             try {
-                const data = await api<StateResponse>(
-                    sessionPath(session, 'cancel'),
-                    { token: session.token },
-                    apiMessages(),
-                );
+                const data = await api<StateResponse>(sessionPath(session, 'cancel'), { token: session.token });
                 applyCounts(data.counts);
                 if (data.state === 'matched') {
                     enterMatched(data.partner ?? null);
                     return;
                 }
             } catch (caught) {
-                setError(caught instanceof Error ? caught.message : t('error.actionFailed'));
+                setError(errorBanner(caught, 'error.actionFailed'));
                 return;
             } finally {
                 setBusyAction(null);
@@ -1625,11 +1631,10 @@ export default function Home({ appName }: Props) {
             reconcileSearchRef.current = false;
             await performSearch(nextBody);
             if (phaseRef.current === 'searching') {
-                setNotice(t(kind === 'age' ? 'notice.relaxedAge' : 'notice.relaxedGender'));
+                setNotice({ key: kind === 'age' ? 'notice.relaxedAge' : 'notice.relaxedGender' });
             }
         },
         [
-            apiMessages,
             applyCounts,
             enterMatched,
             filterGender,
@@ -1638,7 +1643,6 @@ export default function Home({ appName }: Props) {
             performSearch,
             persistFilters,
             primeAudio,
-            t,
         ],
     );
 
@@ -1657,22 +1661,22 @@ export default function Home({ appName }: Props) {
         (raw: string) => {
             const tag = normalizeInterest(raw);
             if (tag === null) {
-                setInterestError(t('interests.errorLength'));
+                setInterestError({ key: 'interests.errorLength' });
                 return;
             }
             if (interests.tags.includes(tag)) {
-                setInterestError(t('interests.errorDuplicate'));
+                setInterestError({ key: 'interests.errorDuplicate' });
                 return;
             }
             if (interests.tags.length >= MAX_INTERESTS) {
-                setInterestError(t('interests.errorMax', { max: MAX_INTERESTS }));
+                setInterestError({ key: 'interests.errorMax', vars: { max: MAX_INTERESTS } });
                 return;
             }
             setInterestError(null);
             setInterestDraft('');
             persistInterests({ ...interests, tags: [...interests.tags, tag] });
         },
-        [interests, persistInterests, t],
+        [interests, persistInterests],
     );
 
     const removeInterest = useCallback(
@@ -1752,7 +1756,7 @@ export default function Home({ appName }: Props) {
         setConfirmingClear(false);
         setError(null);
         // Language resets to English with the rest of the settings.
-        setNotice(translate(DEFAULT_SETTINGS.language, 'notice.allCleared'));
+        setNotice({ key: 'notice.allCleared' });
     }, []);
 
     const insertEmoji = useCallback((emoji: string) => {
@@ -1840,12 +1844,12 @@ export default function Home({ appName }: Props) {
                                 role="alert"
                                 className="animate-pop mt-5 rounded-xl border border-danger/50 bg-danger/10 px-4 py-3 text-sm text-danger-strong"
                             >
-                                {error}
+                                {bannerText(error)}
                             </p>
                         )}
                         {notice && !error && (
                             <p className="animate-pop mt-5 rounded-xl border border-accent/40 bg-accent/10 px-4 py-3 text-sm text-notice">
-                                {notice}
+                                {bannerText(notice)}
                             </p>
                         )}
                     </div>
@@ -2247,7 +2251,7 @@ export default function Home({ appName }: Props) {
                                         </div>
                                         {interestError && (
                                             <p id="interest-error" role="alert" className="mt-2 text-sm text-danger">
-                                                {interestError}
+                                                {bannerText(interestError)}
                                             </p>
                                         )}
 
