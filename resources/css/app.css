@@ -1,0 +1,173 @@
+@import 'tailwindcss';
+
+@source '../js';
+
+@source not '../../src';
+@source not '../../storage';
+@source not '../../target';
+
+@theme {
+    --font-sans:
+        ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+    --font-display: 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, 'Times New Roman', serif;
+
+    /* StrangerTalk — midnight ink with a single marigold accent */
+    --color-ink: #0a0c11;
+    --color-panel: #12151e;
+    --color-panel-2: #181c28;
+    --color-panel-3: #1f2434;
+    --color-line: #272e42;
+    --color-line-soft: #1d2233;
+    --color-fog: #a7aec2;
+    --color-mist: #d6dae6;
+    --color-accent: #f2b04e;
+    --color-accent-strong: #ffc46b;
+    --color-accent-ink: #211503;
+    --color-danger: #f08a80;
+
+    --animate-rise: rise 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+    --animate-pop: pop 0.35s cubic-bezier(0.22, 1, 0.36, 1) both;
+    --animate-ring-pulse: ring-pulse 2.2s ease-out infinite;
+    --animate-typing-dot: typing-dot 1.2s ease-in-out infinite;
+    --animate-breathe: breathe 3.2s ease-in-out infinite;
+
+    @keyframes rise {
+        from {
+            opacity: 0;
+            transform: translateY(14px);
+        }
+        to {
+            opacity: 1;
+            transform: translateY(0);
+        }
+    }
+
+    @keyframes pop {
+        from {
+            opacity: 0;
+            transform: translateY(6px) scale(0.98);
+        }
+        to {
+            opacity: 1;
+            transform: translateY(0) scale(1);
+        }
+    }
+
+    @keyframes ring-pulse {
+        0% {
+            opacity: 0.55;
+            transform: scale(0.55);
+        }
+        70% {
+            opacity: 0;
+        }
+        100% {
+            opacity: 0;
+            transform: scale(1.5);
+        }
+    }
+
+    @keyframes typing-dot {
+        0%,
+        60%,
+        100% {
+            opacity: 0.25;
+            transform: translateY(0);
+        }
+        30% {
+            opacity: 1;
+            transform: translateY(-3px);
+        }
+    }
+
+    @keyframes breathe {
+        0%,
+        100% {
+            opacity: 0.55;
+        }
+        50% {
+            opacity: 1;
+        }
+    }
+}
+
+@layer base {
+    html {
+        color-scheme: dark;
+    }
+
+    body {
+        background-color: var(--color-ink);
+        color: var(--color-mist);
+        font-family: var(--font-sans);
+        -webkit-font-smoothing: antialiased;
+    }
+
+    ::selection {
+        background-color: var(--color-accent);
+        color: var(--color-accent-ink);
+    }
+}
+
+@layer components {
+    /* Ambient backdrop: a warm horizon glow over deep ink, no images. */
+    .bg-scene {
+        background:
+            radial-gradient(58rem 30rem at 85% -10%, rgb(242 176 78 / 0.13), transparent 62%),
+            radial-gradient(46rem 26rem at -12% 22%, rgb(88 101 242 / 0.1), transparent 60%),
+            radial-gradient(70rem 40rem at 50% 115%, rgb(242 176 78 / 0.06), transparent 65%),
+            linear-gradient(180deg, #0d1017 0%, var(--color-ink) 42%, #080a0e 100%);
+    }
+
+    .bg-grain {
+        background-image:
+            linear-gradient(rgb(255 255 255 / 0.025) 1px, transparent 1px),
+            linear-gradient(90deg, rgb(255 255 255 / 0.025) 1px, transparent 1px);
+        background-size: 44px 44px;
+        mask-image: radial-gradient(60rem 34rem at 50% 0%, black 30%, transparent 78%);
+    }
+
+    .chat-scroll {
+        scrollbar-width: thin;
+        scrollbar-color: var(--color-line) transparent;
+    }
+
+    .chat-scroll::-webkit-scrollbar {
+        width: 6px;
+    }
+
+    .chat-scroll::-webkit-scrollbar-thumb {
+        background-color: var(--color-line);
+        border-radius: 999px;
+    }
+
+    .field {
+        @apply w-full rounded-xl border border-line bg-panel-2 px-3.5 py-2.5 text-[15px] text-mist shadow-[inset_0_1px_0_rgb(255_255_255/0.03)] transition outline-none placeholder:text-fog/60 focus:border-accent/70 focus:ring-2 focus:ring-accent/25 disabled:cursor-not-allowed disabled:opacity-45;
+    }
+
+    .btn-accent {
+        @apply inline-flex items-center justify-center gap-2 rounded-xl bg-accent px-5 py-3 text-[15px] font-semibold text-accent-ink shadow-[0_10px_30px_-10px_rgb(242_176_78/0.65)] transition hover:bg-accent-strong focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-ink focus-visible:outline-none active:translate-y-px disabled:cursor-not-allowed disabled:opacity-45 disabled:shadow-none;
+    }
+
+    .btn-ghost {
+        @apply inline-flex items-center justify-center gap-2 rounded-xl border border-line bg-panel-2 px-4 py-2.5 text-sm font-medium text-mist transition hover:border-fog/50 hover:bg-panel-3 focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:outline-none active:translate-y-px disabled:cursor-not-allowed disabled:opacity-45;
+    }
+
+    .btn-danger-ghost {
+        @apply inline-flex items-center justify-center gap-2 rounded-xl border border-line bg-panel-2 px-4 py-2.5 text-sm font-medium text-danger transition hover:border-danger/60 hover:bg-danger/10 focus-visible:ring-2 focus-visible:ring-danger/70 focus-visible:outline-none active:translate-y-px disabled:cursor-not-allowed disabled:opacity-45;
+    }
+
+    .chip {
+        @apply inline-flex items-center gap-1.5 rounded-full border border-line bg-panel-2 px-3 py-1 text-xs font-medium text-mist;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+    }
+}

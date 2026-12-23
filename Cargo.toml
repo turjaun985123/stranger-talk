@@ -1,0 +1,30 @@
+[package]
+name = "stranger-talk"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+description = "StrangerTalk: anonymous stranger text chat. No login, no accounts, browser-only optional profile."
+
+# Keep `app` as the library name when renaming the package.
+[lib]
+name = "app"
+
+[dependencies]
+# Official Laravel for Rust framework, pinned exactly. No database, redis, or
+# queue features: chat state is ephemeral and in-memory by design.
+laravel-rust = { version = "=0.5.0", features = [] }
+mimalloc = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "sync"] }
+tracing = "0.1"
+uuid = { version = "1", features = ["v4"] }
+
+# Line tables keep panic and backtrace locations while making builds faster and binaries smaller.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

@@ -1,0 +1,49 @@
+use laravel::http::middleware::{LimitBody, Throttle};
+use laravel::prelude::*;
+use serde_json::json;
+
+use crate::http::handlers::chat;
+
+pub fn routes(route: &mut Router) {
+    route.get("/version", async || Json(json!({ "laravel": laravel::VERSION })));
+
+    // Guest chat API. Every route is rate-limited per client IP and capped
+    // to a small JSON body; there are no uploads in v1.
+    route
+        .post("/chat/sessions", chat::join)
+        .middleware(Throttle::per_minute(20).bucket("chat-join"))
+        .middleware(LimitBody::bytes(4096));
+    route.get("/chat/sessions/{id}/events", chat::events);
+    route
+        .post("/chat/sessions/{id}/search", chat::search)
+        .middleware(Throttle::per_minute(20).bucket("chat-search"))
+        .middleware(LimitBody::bytes(4096));
+    route
+        .post("/chat/sessions/{id}/cancel", chat::cancel)
+        .middleware(Throttle::per_minute(60).bucket("chat-actions"))
+        .middleware(LimitBody::bytes(1024));
+    route
+        .post("/chat/sessions/{id}/messages", chat::message)
+        .middleware(Throttle::per_minute(90).bucket("chat-messages"))
+        .middleware(LimitBody::bytes(8192));
+    route
+        .post("/chat/sessions/{id}/typing", chat::typing)
+        .middleware(Throttle::per_minute(120).bucket("chat-typing"))
+        .middleware(LimitBody::bytes(1024));
+    route
+        .post("/chat/sessions/{id}/next", chat::next)
+        .middleware(Throttle::per_minute(30).bucket("chat-next"))
+        .middleware(LimitBody::bytes(1024));
+    route
+        .post("/chat/sessions/{id}/report", chat::report)
+        .middleware(Throttle::per_minute(10).bucket("chat-report"))
+        .middleware(LimitBody::bytes(1024));
+    route
+        .post("/chat/sessions/{id}/end", chat::end)
+        .middleware(Throttle::per_minute(60).bucket("chat-actions"))
+        .middleware(LimitBody::bytes(1024));
+    route
+        .post("/chat/sessions/{id}/leave", chat::leave)
+        .middleware(Throttle::per_minute(60).bucket("chat-actions"))
+        .middleware(LimitBody::bytes(1024));
+}
