@@ -1,0 +1,80 @@
+name: Host artifact
+
+# Builds the production bundle that hosting runs: the release binary plus the
+# runtime directories the framework deployment guide requires beside it
+# (public/, resources/views/, storage/). Hosting must use this CI-built
+# artifact, never a local build.
+on:
+    workflow_dispatch:
+    push:
+        branches: [main]
+
+permissions:
+    contents: read
+
+concurrency:
+    group: host-artifact-${{ github.ref }}
+    cancel-in-progress: false
+
+jobs:
+    build:
+        name: Build host bundle
+        runs-on: ubuntu-latest
+        env:
+            CARGO_TERM_COLOR: always
+            CARGO_INCREMENTAL: 0
+            CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+                  cache: npm
+
+            - name: Install frontend dependencies
+              run: npm ci
+
+            - name: Build frontend assets
+              run: npm run build
+
+            # Pin via the toolchain input, not the @rev (see ci.yml).
+            - uses: dtolnay/rust-toolchain@master
+              with:
+                  toolchain: 1.100.1
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  cache-on-failure: true
+
+            - name: Build release binary
+              run: cargo build --release --locked
+
+            - name: Package host bundle
+              run: |
+                  set -euo pipefail
+                  short_sha="${GITHUB_SHA::7}"
+                  bundle="dist/stranger-talk"
+                  mkdir -p "$bundle/public" "$bundle/resources/views" \
+                      "$bundle/storage/app" "$bundle/storage/logs"
+                  cp target/release/stranger-talk "$bundle/stranger-talk"
+                  cp -r public/. "$bundle/public/"
+                  cp -r resources/views/. "$bundle/resources/views/"
+                  cp .env.example "$bundle/.env.example"
+                  printf 'commit=%s\nrun_id=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" \
+                      > "$bundle/BUILD_INFO"
+                  test -f "$bundle/public/build/manifest.json"
+                  tar -czf "stranger-talk-${short_sha}.tar.gz" -C dist stranger-talk
+                  sha256sum "stranger-talk-${short_sha}.tar.gz" \
+                      > "stranger-talk-${short_sha}.tar.gz.sha256"
+                  ls -lh "stranger-talk-${short_sha}.tar.gz"*
+                  tar -tzf "stranger-talk-${short_sha}.tar.gz" | head -n 40
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: stranger-talk-host-${{ github.sha }}
+                  path: |
+                      stranger-talk-*.tar.gz
+                      stranger-talk-*.tar.gz.sha256
+                  if-no-files-found: error
+                  retention-days: 30
