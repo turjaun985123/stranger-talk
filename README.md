@@ -168,6 +168,24 @@ session and its exclusions survive briefly for reconnect); the events
 URL carries the session token as a query parameter because `EventSource`
 cannot set headers — serve over HTTPS and keep access logs private.
 
+## Release download (Linux x86_64)
+
+Download `stranger-talk-v0.1.0-linux-x86_64.tar.gz` from the GitHub
+release, then:
+
+```sh
+tar -xzf stranger-talk-v0.1.0-linux-x86_64.tar.gz
+cd stranger-talk
+./run.sh
+```
+
+Open <http://localhost:10000>. `run.sh` creates `.env` with production
+defaults and a generated `APP_KEY` on first run (never printed), then
+starts the binary on port **10000**. Override with `PORT=8080 ./run.sh`
+(and `HOST=127.0.0.1` to bind locally only). No database, login, or
+registration is needed. Verify downloads against `sha256sums.txt` in
+the release.
+
 ## Running it later
 
 ```sh

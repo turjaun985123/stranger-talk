@@ -60,6 +60,8 @@ jobs:
                   mkdir -p "$bundle/public" "$bundle/resources/views" \
                       "$bundle/storage/app" "$bundle/storage/logs"
                   cp target/release/stranger-talk "$bundle/stranger-talk"
+                  cp run.sh "$bundle/run.sh"
+                  chmod +x "$bundle/run.sh"
                   cp -r public/. "$bundle/public/"
                   cp -r resources/views/. "$bundle/resources/views/"
                   cp .env.example "$bundle/.env.example"
