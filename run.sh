@@ -1,18 +1,81 @@
 #!/usr/bin/env bash
-# Run StrangerTalk from a release bundle.
-# Default: http://localhost:10000  (override with PORT=... HOST=...)
+# StrangerTalk — one script is the whole install.
+#
+#   curl -LO https://github.com/turjaun985123/stranger-talk/releases/download/v0.1.1/run.sh
+#   chmod +x run.sh
+#   ./run.sh
+#
+# If the stranger-talk binary is already beside this script it is used
+# as-is. Otherwise the pinned release binary is downloaded from GitHub,
+# verified against the release sha256sums.txt, and then hosted on
+# http://localhost:10000 (override with PORT=... HOST=...,
+# VERSION=vX.Y.Z to fetch a different release).
 set -euo pipefail
 
 cd "$(dirname "$0")"
 
 PORT="${PORT:-10000}"
 HOST="${HOST:-0.0.0.0}"
+VERSION="${VERSION:-v0.1.1}"
+REPO="turjaun985123/stranger-talk"
+ASSET="stranger-talk-${VERSION}-linux-x86_64"
+BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
+
+download() {
+    # download <url> <dest>
+    if command -v curl >/dev/null 2>&1; then
+        curl -fL --progress-bar -o "$2" "$1"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -O "$2" "$1"
+    else
+        echo "error: need curl or wget to download the StrangerTalk binary" >&2
+        exit 1
+    fi
+}
 
 if [[ ! -x "./stranger-talk" ]]; then
-    echo "error: ./stranger-talk binary not found beside run.sh" >&2
-    echo "Download stranger-talk-v0.1.1-linux-x86_64 from the release," >&2
-    echo "rename it to stranger-talk, chmod +x it, then ./run.sh" >&2
-    exit 1
+    os="$(uname -s)"
+    arch="$(uname -m)"
+    if [[ "$os" != "Linux" || ( "$arch" != "x86_64" && "$arch" != "amd64" ) ]]; then
+        echo "error: the StrangerTalk release binary is Linux x86_64 only" >&2
+        echo "       (this machine is ${os} ${arch})." >&2
+        echo "Build from source instead: https://github.com/${REPO}" >&2
+        exit 1
+    fi
+
+    echo "Downloading StrangerTalk ${VERSION} binary from GitHub releases..."
+    tmp_bin="$(mktemp "./.stranger-talk-download.XXXXXX")"
+    tmp_sums="$(mktemp "./.sha256sums.XXXXXX")"
+    trap 'rm -f "$tmp_bin" "$tmp_sums"' EXIT
+
+    download "${BASE_URL}/${ASSET}" "$tmp_bin"
+    download "${BASE_URL}/sha256sums.txt" "$tmp_sums"
+
+    expected="$(awk -v asset="$ASSET" '$2 == asset || $2 == "*" asset {print $1}' "$tmp_sums")"
+    if [[ -z "$expected" ]]; then
+        echo "error: ${ASSET} not listed in ${VERSION} sha256sums.txt; refusing to run it" >&2
+        exit 1
+    fi
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual="$(sha256sum "$tmp_bin" | awk '{print $1}')"
+    elif command -v shasum >/dev/null 2>&1; then
+        actual="$(shasum -a 256 "$tmp_bin" | awk '{print $1}')"
+    else
+        echo "error: need sha256sum or shasum to verify the download" >&2
+        exit 1
+    fi
+    if [[ "$actual" != "$expected" ]]; then
+        echo "error: checksum mismatch for ${ASSET}; refusing to run it" >&2
+        echo "       expected ${expected}" >&2
+        echo "       got      ${actual}" >&2
+        exit 1
+    fi
+    echo "Checksum OK (${ASSET})"
+
+    chmod +x "$tmp_bin"
+    mv "$tmp_bin" "./stranger-talk"
+    rm -f "$tmp_sums"
+    trap - EXIT
 fi
 
 # Create .env on first run; never overwrite an existing one.
