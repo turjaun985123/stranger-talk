@@ -8,11 +8,11 @@ name: Release
 # existing tag (assets are re-uploaded with --clobber).
 on:
     push:
-        tags: ["v*"]
+        tags: ['v*']
     workflow_dispatch:
         inputs:
             tag:
-                description: "Existing version tag to (re)publish, e.g. v0.1.1"
+                description: 'Existing version tag to (re)publish, e.g. v0.1.1'
                 required: true
                 type: string
 
