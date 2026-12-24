@@ -13,6 +13,7 @@ import {
     SETTINGS_KEY,
     applySettingsToDocument,
     buildJoinBody,
+    clearClientId,
     formatElapsed,
     loadPrefs,
     loadStoredSettings,
@@ -134,6 +135,7 @@ export default function Home({ appName }: Props) {
 
     const clearAll = () => {
         savePrefs(EMPTY_PREFS);
+        clearClientId();
         try {
             window.localStorage.removeItem(SETTINGS_KEY);
             window.sessionStorage.removeItem(ADULT_KEY);
