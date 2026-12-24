@@ -111,6 +111,7 @@ export function Preferences({ initial, t, onSave, onClose }: Props) {
     return (
         <Sheet
             open
+            tall
             title={t('prefs.open')}
             closeLabel={t('common.close')}
             onClose={onClose}
