@@ -302,6 +302,7 @@ export function useStrangerChat(language: Language, alerts: boolean, mode: Mode)
                     if (event.state === 'matched') {
                         enterMatched(event.partner ?? null);
                     } else if (event.state === 'searching') {
+                        reconcileSearchRef.current = false;
                         if (phaseRef.current !== 'matched') {
                             setPartner(null);
                             setPhase('searching');
@@ -424,12 +425,16 @@ export function useStrangerChat(language: Language, alerts: boolean, mode: Mode)
     );
 
     const cancelSearch = useCallback(() => {
-        void runSessionAction('cancel', () => {
+        void runSessionAction('cancel', (data) => {
+            if (data.state === 'matched') {
+                enterMatched(data.partner ?? null);
+                return;
+            }
             setPartner(null);
             setPhase('lobby');
             setNotice({ key: 'notice.searchCancelled' });
         });
-    }, [runSessionAction, setPhase]);
+    }, [enterMatched, runSessionAction, setPhase]);
 
     const nextStranger = useCallback(() => {
         primeAudio();
@@ -596,15 +601,26 @@ export function useStrangerChat(language: Language, alerts: boolean, mode: Mode)
                 }).catch(() => undefined);
             }
         };
+        // A page restored by the Back button has already left its session.
+        const restore = (event: PageTransitionEvent) => {
+            if (!event.persisted || !leftRef.current) return;
+            sessionRef.current = null;
+            leftRef.current = false;
+            setPartner(null);
+            setMessages([]);
+            setPhase('lobby');
+        };
         window.addEventListener('pagehide', leave);
+        window.addEventListener('pageshow', restore);
         return () => {
             window.removeEventListener('pagehide', leave);
+            window.removeEventListener('pageshow', restore);
             leave();
             if (typingTimerRef.current !== null) {
                 window.clearTimeout(typingTimerRef.current);
             }
         };
-    }, []);
+    }, [setPhase]);
 
     /* ----------------------------------- network, visibility, seen receipts */
 
@@ -674,6 +690,11 @@ export function useStrangerChat(language: Language, alerts: boolean, mode: Mode)
                 applyCounts(data.counts);
                 if (data.state === 'matched') {
                     enterMatched(data.partner ?? null);
+                } else if (data.state === 'idle' && lastBodyRef.current) {
+                    // A dropped stream ended the search on the server: queue again.
+                    void performSearchRef.current?.(lastBodyRef.current);
+                } else {
+                    reconcileSearchRef.current = false;
                 }
             } catch {
                 /* transient poll failure — the stream is still the primary path */

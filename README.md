@@ -13,7 +13,7 @@
 [![Rust](https://img.shields.io/badge/Rust-1.100.1-orange.svg)](rust-toolchain.toml)
 
 [**Live**](https://strangers.turjaun.xyz) ·
-[**Download v0.2.0**](https://github.com/turjaun985123/stranger-talk/releases/tag/v0.2.0) ·
+[**Download v0.2.1**](https://github.com/turjaun985123/stranger-talk/releases/tag/v0.2.1) ·
 [Privacy model](#privacy-model) · [Matching rules](#matching-rules) · [Safety](#safety)
 
 </div>
@@ -34,8 +34,8 @@ choose), installable as a PWA.
 - **World / Bangladesh pools** — self-selected, hard-partitioned, never
   inferred from your IP or location.
 - **Mutual matching** — gender and age-range filters, shared-interest
-  preference, longest-waiting first, no self-matching, no re-pairing with
-  someone you ended or reported.
+  preference, longest-waiting first, no self-matching, a 10 s wait before re-pairing with someone
+  you ended, never with someone you reported.
 - **Privacy by construction** — hidden fields are never sent to the
   server; there is no database and no chat log (see
   [Privacy model](#privacy-model)).
@@ -59,13 +59,13 @@ itself: **the script alone is the whole install**. No database, login,
 or registration is needed.
 
 ```sh
-curl -LO https://github.com/turjaun985123/stranger-talk/releases/download/v0.2.0/run.sh
+curl -LO https://github.com/turjaun985123/stranger-talk/releases/download/v0.2.1/run.sh
 chmod +x run.sh
 ./run.sh
 ```
 
 Open <http://localhost:10000>. On first run `run.sh` downloads the
-pinned `stranger-talk-v0.2.0-linux-x86_64` binary from the
+pinned `stranger-talk-v0.2.1-linux-x86_64` binary from the
 [release](https://github.com/turjaun985123/stranger-talk/releases),
 verifies it against the release `sha256sums.txt` (and refuses to run
 it on a mismatch), creates `.env` with production defaults and a
@@ -97,7 +97,7 @@ service — `APP_URL=https://your-domain.example` — and redeploy.
 start, so the custom host passes trusted-host checks. Without it the
 app only answers its `*.onrender.com` host and the custom domain
 gets `400 Bad Request` (while `/up` still answers).
-Latest release: **v0.2.0** (deploy marker — bumped after every
+Latest release: **v0.2.1** (deploy marker — bumped after every
 release, see Releasing below).
 
 Note the free tier sleeps when idle and its filesystem is ephemeral:
@@ -182,9 +182,8 @@ sessions are cookies and chat state is RAM-only).
 - A chat survives a dropped connection for 20 seconds; the other side is
   told the stranger is reconnecting.
 - A partner who already left can still be reported until your next search.
-- **Next stranger** and **Report** end the chat and block re-pairing with
-  that partner for the rest of your browser session. End/disconnect also
-  record the exclusion.
+- **Next stranger** and ending a chat block re-pairing with that partner
+  for 10 seconds. **Report** blocks it for the rest of your session.
 - Age values and filter ranges are 18–99 and validated on the server;
   joining requires an explicit 18+ confirmation.
 
