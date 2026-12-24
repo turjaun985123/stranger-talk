@@ -1,6 +1,10 @@
 import '../css/app.css';
 import { createInertiaApp, router } from '@inertiajs/react';
 
+import { registerApp } from './install';
+
+registerApp();
+
 void createInertiaApp({
     serverHead: true,
     progress: {

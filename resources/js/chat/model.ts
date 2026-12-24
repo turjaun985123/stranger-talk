@@ -56,6 +56,10 @@ export interface ChatMessage {
     from: 'me' | 'stranger' | 'system' | 'prompt';
     body: string;
     at: number;
+    /** Own messages only. */
+    status?: 'sending' | 'sent' | 'seen' | 'failed';
+    /** The partner's id for their message, echoed back as a seen receipt. */
+    remoteId?: number;
 }
 
 export interface Session {
@@ -97,7 +101,11 @@ export interface IcebreakerResponse {
 export type StreamEvent =
     | { type: 'state'; state: string; partner?: Partner | null; counts?: Counts | null }
     | { type: 'matched'; partner: Partner | null; counts?: Counts | null }
-    | { type: 'message'; body: string }
+    | { type: 'message'; body: string; id?: number | null }
+    | { type: 'seen'; id: number }
+    | { type: 'partner_away' }
+    | { type: 'partner_back' }
+    | { type: 'blocked' }
     | { type: 'typing' }
     | { type: 'icebreaker'; prompt_id: string; prompt: string }
     | { type: 'partner_left'; reason?: string }
@@ -396,6 +404,8 @@ export async function api<T>(path: string, body: Record<string, unknown>): Promi
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
             body: JSON.stringify(body),
+            // A stalled network should fail visibly rather than hang.
+            signal: AbortSignal.timeout?.(15000),
         });
     } catch {
         throw new ApiError({ key: 'error.network' });
@@ -406,6 +416,9 @@ export async function api<T>(path: string, body: Record<string, unknown>): Promi
         data = text ? (JSON.parse(text) as unknown) : null;
     } catch {
         data = null;
+    }
+    if (response.status === 403) {
+        throw new ApiError({ key: 'error.blocked' }, 403);
     }
     if (!response.ok) {
         // Server messages are shown exactly as returned, never translated.

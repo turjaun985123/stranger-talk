@@ -187,3 +187,31 @@ async fn random_start_ignores_own_filters_at_the_api_boundary(app: Application) 
     joined.assert_ok();
     assert_eq!(joined.json()["state"], "matched");
 }
+
+#[laravel::test]
+async fn a_network_reported_by_three_others_is_blocked(app: Application) {
+    let offender = "203.0.113.50";
+    for reporter in ["198.51.100.1", "198.51.100.2", "198.51.100.3"] {
+        app.post("/api/chat/sessions")
+            .with_ip(offender.parse::<std::net::IpAddr>().unwrap())
+            .json(join_body())
+            .await
+            .assert_ok();
+        let joined = app
+            .post("/api/chat/sessions")
+            .with_ip(reporter.parse::<std::net::IpAddr>().unwrap())
+            .json(join_body())
+            .await;
+        let session_id = joined.json()["session_id"].as_str().unwrap().to_owned();
+        let token = joined.json()["token"].as_str().unwrap().to_owned();
+        app.post(format!("/api/chat/sessions/{session_id}/report"))
+            .json(json!({ "token": token, "reason": "harassment" }))
+            .await
+            .assert_ok();
+    }
+    app.post("/api/chat/sessions")
+        .with_ip(offender.parse::<std::net::IpAddr>().unwrap())
+        .json(join_body())
+        .await
+        .assert_status(403);
+}

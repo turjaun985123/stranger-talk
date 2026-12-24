@@ -30,6 +30,9 @@ export function useStrangerChat(language: Language, alerts: boolean) {
     const [notice, setNotice] = useState<BannerMessage | null>(null);
     const [error, setError] = useState<BannerMessage | null>(null);
     const [busyAction, setBusyAction] = useState<string | null>(null);
+    const [reconnecting, setReconnecting] = useState(false);
+    const [partnerAway, setPartnerAway] = useState(false);
+    const [unread, setUnread] = useState(0);
 
     const phaseRef = useRef<Phase>('lobby');
     const sessionRef = useRef<Session | null>(null);
@@ -37,6 +40,7 @@ export function useStrangerChat(language: Language, alerts: boolean) {
     const typingTimerRef = useRef<number | null>(null);
     const lastTypingSentRef = useRef(0);
     const messageIdRef = useRef(0);
+    const seenReportedRef = useRef(0);
     const reconcileSearchRef = useRef(false);
     const lastBodyRef = useRef<JoinBody | null>(null);
     const leftRef = useRef(false);
@@ -59,12 +63,20 @@ export function useStrangerChat(language: Language, alerts: boolean) {
         setPhaseState(next);
     }, []);
 
-    const appendMessage = useCallback((from: ChatMessage['from'], body: string) => {
-        messageIdRef.current += 1;
-        const id = messageIdRef.current;
-        setMessages((previous) => [...previous, { id, from, body, at: Date.now() }]);
-        return id;
-    }, []);
+    const appendMessage = useCallback(
+        (from: ChatMessage['from'], body: string, extra?: Pick<ChatMessage, 'status' | 'remoteId'>) => {
+            messageIdRef.current += 1;
+            const id = messageIdRef.current;
+            setMessages((previous) => {
+                // A retried send can arrive twice when only the response was lost.
+                const duplicate =
+                    extra?.remoteId !== undefined && previous.some((message) => message.remoteId === extra.remoteId);
+                return duplicate ? previous : [...previous, { ...extra, id, from, body, at: Date.now() }];
+            });
+            return id;
+        },
+        [],
+    );
 
     const clearTyping = useCallback(() => {
         if (typingTimerRef.current !== null) {
@@ -129,6 +141,7 @@ export function useStrangerChat(language: Language, alerts: boolean) {
     const enterMatched = useCallback(
         (nextPartner: Partner | null) => {
             setPartner(nextPartner);
+            setPartnerAway(false);
             reconcileSearchRef.current = false;
             if (phaseRef.current === 'matched') {
                 return; // duplicate state event — keep the conversation, no double alert
@@ -150,6 +163,7 @@ export function useStrangerChat(language: Language, alerts: boolean) {
                 return;
             }
             clearTyping();
+            setPartnerAway(false);
             setNotice({ key: partnerLeftKey(reason) });
             setPhase('partner_left');
         },
@@ -224,9 +238,34 @@ export function useStrangerChat(language: Language, alerts: boolean) {
                     break;
                 case 'message':
                     clearTyping();
+                    setPartnerAway(false);
                     if (typeof event.body === 'string') {
-                        appendMessage('stranger', event.body);
+                        appendMessage('stranger', event.body, { remoteId: event.id ?? undefined });
+                        if (document.hidden) setUnread((count) => count + 1);
                     }
+                    break;
+                case 'seen':
+                    setMessages((previous) => {
+                        // Everything up to the seen message, in the order shown.
+                        const last = previous.findIndex((message) => message.id === event.id);
+                        return previous.map((message, index) =>
+                            index <= last && message.from === 'me' && message.status !== 'failed'
+                                ? { ...message, status: 'seen' }
+                                : message,
+                        );
+                    });
+                    break;
+                case 'partner_away':
+                    clearTyping();
+                    setPartnerAway(true);
+                    break;
+                case 'partner_back':
+                    setPartnerAway(false);
+                    break;
+                case 'blocked':
+                    setPartner(null);
+                    setPhase('lobby');
+                    setError({ key: 'error.blocked' });
                     break;
                 case 'typing':
                     setPartnerTyping(true);
@@ -250,6 +289,7 @@ export function useStrangerChat(language: Language, alerts: boolean) {
                     break;
                 case 'state':
                     applyCounts(event.counts);
+                    setPartnerAway(false);
                     if (event.state === 'matched') {
                         enterMatched(event.partner ?? null);
                     } else if (event.state === 'searching') {
@@ -281,10 +321,14 @@ export function useStrangerChat(language: Language, alerts: boolean) {
             const url = `${sessionPath(session, 'events')}?token=${encodeURIComponent(session.token)}`;
             const source = new EventSource(url);
             // A refused reconnect (unknown session) closes the stream for good.
+            source.onopen = () => {
+                if (eventSourceRef.current === source) setReconnecting(false);
+            };
             source.onerror = () => {
-                if (source.readyState === EventSource.CLOSED && eventSourceRef.current === source) {
-                    handleStreamEvent('</stream>');
-                }
+                if (eventSourceRef.current !== source) return;
+                const closed = source.readyState === EventSource.CLOSED;
+                setReconnecting(!closed);
+                if (closed) handleStreamEvent('</stream>');
             };
             source.addEventListener('update', (event: Event) => {
                 if (event instanceof MessageEvent && typeof event.data === 'string') {
@@ -432,25 +476,57 @@ export function useStrangerChat(language: Language, alerts: boolean) {
         setPhase('lobby');
     }, [clearTyping, setPhase]);
 
-    /** Resolves false when the message did not go out, so the composer can keep the draft. */
+    const setStatus = useCallback((id: number, status: 'sent' | 'failed') => {
+        setMessages((previous) =>
+            previous.map((message) =>
+                message.id === id && message.status !== 'seen' ? { ...message, status } : message,
+            ),
+        );
+    }, []);
+
+    const deliver = useCallback(
+        async (session: Session, id: number, body: string) => {
+            try {
+                await api<StateResponse>(sessionPath(session, 'messages'), { token: session.token, body, id });
+                setStatus(id, 'sent');
+            } catch (caught) {
+                setStatus(id, 'failed');
+                // A network failure is already explained by the message's retry line.
+                if (!(caught instanceof ApiError && caught.status === 0)) {
+                    setError(errorBanner(caught, 'error.sendFailed'));
+                }
+            }
+        },
+        [setStatus],
+    );
+
+    /** Returns false when there is no chat to send to, so the composer can keep the draft. */
     const send = useCallback(
-        async (body: string): Promise<boolean> => {
+        (body: string): boolean => {
             const session = sessionRef.current;
             if (!session || body === '' || phaseRef.current !== 'matched') {
                 return false;
             }
             setError(null);
-            const optimisticId = appendMessage('me', body);
-            try {
-                await api<StateResponse>(sessionPath(session, 'messages'), { token: session.token, body });
-                return true;
-            } catch (caught) {
-                setMessages((previous) => previous.filter((message) => message.id !== optimisticId));
-                setError(errorBanner(caught, 'error.sendFailed'));
-                return false;
-            }
+            void deliver(session, appendMessage('me', body, { status: 'sending' }), body);
+            return true;
         },
-        [appendMessage],
+        [appendMessage, deliver],
+    );
+
+    /** Keeps the id, so the partner can drop it if the first attempt did arrive. */
+    const retry = useCallback(
+        (failed: ChatMessage) => {
+            const session = sessionRef.current;
+            if (!session || phaseRef.current !== 'matched') return;
+            setError(null);
+            setMessages((previous) => [
+                ...previous.filter((message) => message.id !== failed.id),
+                { ...failed, status: 'sending', at: Date.now() },
+            ]);
+            void deliver(session, failed.id, failed.body);
+        },
+        [deliver],
     );
 
     const requestIcebreaker = useCallback(async () => {
@@ -520,6 +596,42 @@ export function useStrangerChat(language: Language, alerts: boolean) {
             }
         };
     }, []);
+
+    /* ----------------------------------- network, visibility, seen receipts */
+
+    useEffect(() => {
+        const offline = () => {
+            if (sessionRef.current) setReconnecting(true);
+        };
+        // A stream can look open long after the network changed under it.
+        const online = () => {
+            if (sessionRef.current && !leftRef.current) openEventSource(sessionRef.current);
+        };
+        window.addEventListener('offline', offline);
+        window.addEventListener('online', online);
+        return () => {
+            window.removeEventListener('offline', offline);
+            window.removeEventListener('online', online);
+        };
+    }, [openEventSource]);
+
+    useEffect(() => {
+        const report = () => {
+            if (document.hidden) return;
+            setUnread(0);
+            const session = sessionRef.current;
+            const latest = messages.findLast((message) => message.from === 'stranger');
+            if (!session || phaseRef.current !== 'matched' || latest?.remoteId === undefined) return;
+            if (latest.id === seenReportedRef.current) return;
+            seenReportedRef.current = latest.id;
+            void api(sessionPath(session, 'seen'), { token: session.token, id: latest.remoteId }).catch(() => {
+                seenReportedRef.current = 0;
+            });
+        };
+        report();
+        document.addEventListener('visibilitychange', report);
+        return () => document.removeEventListener('visibilitychange', report);
+    }, [messages]);
 
     /* ------------------------------------- searching timer, polls, counts */
 
@@ -662,6 +774,10 @@ export function useStrangerChat(language: Language, alerts: boolean) {
         reportStranger,
         backToLobby,
         send,
+        retry,
+        reconnecting,
+        partnerAway,
+        unread,
         requestIcebreaker,
         notifyTyping,
         dismissBanners,

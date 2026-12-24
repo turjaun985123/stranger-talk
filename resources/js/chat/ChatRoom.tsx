@@ -23,6 +23,7 @@ interface Props {
 
 export function ChatRoom({ chat, t, onFindNew }: Props) {
     const { phase, partner, messages, partnerTyping, busyAction, icebreakerCooldown } = chat;
+    const { reconnecting, partnerAway } = chat;
     const [draft, setDraft] = useState('');
     const [emojiOpen, setEmojiOpen] = useState(false);
     const [warning, setWarning] = useState(false);
@@ -40,6 +41,8 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
     const busy = busyAction !== null;
     const talked = messages.some((message) => message.from !== 'system');
     const lastMessage = messages.at(-1);
+    const lastSeenId = messages.findLast((message) => message.status === 'seen')?.id;
+    const connection = reconnecting ? 'chat.reconnecting' : partnerAway ? 'chat.partnerAway' : null;
 
     // The system line marks a new partner: drop anything typed for the previous one.
     const conversationId = messages[0]?.id;
@@ -96,7 +99,7 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
         return () => window.removeEventListener('keydown', onKey);
     }, [busy, chat, escArmed, matched, reporting]);
 
-    const submit = async (text: string, force = false) => {
+    const submit = (text: string, force = false) => {
         const body = text.trim();
         if (body === '') return;
         if (!force && containsPersonalInfo(body) && !warnedRef.current.has(body)) {
@@ -106,10 +109,7 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
         warnedRef.current.add(body);
         setWarning(false);
         setEmojiOpen(false);
-        setDraft('');
-        if (!(await chat.send(body))) {
-            setDraft((current) => current || body);
-        }
+        if (chat.send(body)) setDraft('');
     };
 
     // The server sends display labels ("Non-binary"); map them back to translatable values.
@@ -146,37 +146,36 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
                                 : t('chat.hidden')}
                     </p>
                 </div>
+                <button
+                    type="button"
+                    onClick={() => setReporting(true)}
+                    disabled={busy}
+                    aria-label={t('chat.report')}
+                    title={t('chat.report')}
+                    className="icon-btn"
+                >
+                    <Icon name="flag" />
+                </button>
                 {matched && (
-                    <>
-                        <button
-                            type="button"
-                            onClick={() => setReporting(true)}
-                            disabled={busy}
-                            aria-label={t('chat.report')}
-                            title={t('chat.report')}
-                            className="icon-btn"
-                        >
-                            <Icon name="flag" />
-                        </button>
-                        <button
-                            type="button"
-                            onClick={chat.nextStranger}
-                            disabled={busy}
-                            className="btn-primary px-4 py-2"
-                        >
-                            {escArmed ? (
-                                t('chat.escArmed')
-                            ) : (
-                                <>
-                                    <span className="sm:hidden">{t('chat.nextShort')}</span>
-                                    <span className="hidden sm:inline">{t('chat.next')}</span>
-                                </>
-                            )}
-                            <Icon name="next" className="h-4 w-4" />
-                        </button>
-                    </>
+                    <button type="button" onClick={chat.nextStranger} disabled={busy} className="btn-primary px-4 py-2">
+                        {escArmed ? (
+                            t('chat.escArmed')
+                        ) : (
+                            <>
+                                <span className="sm:hidden">{t('chat.nextShort')}</span>
+                                <span className="hidden sm:inline">{t('chat.next')}</span>
+                            </>
+                        )}
+                        <Icon name="next" className="h-4 w-4" />
+                    </button>
                 )}
             </header>
+
+            {matched && connection && (
+                <p role="status" className="bg-ink px-4 py-2 text-center text-sm font-medium text-surface">
+                    {t(connection)}
+                </p>
+            )}
 
             {matched && partner !== null && (partner.common_interests ?? []).length > 0 && (
                 <p className="border-b border-line px-4 py-2 text-sm text-muted">
@@ -195,15 +194,17 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
             >
                 <div role="log" aria-label={t('chat.matched')} className="flex min-h-full flex-col justify-end gap-2">
                     {messages.map((message) => (
-                        <Message key={message.id} message={message} t={t} />
+                        <Message
+                            key={message.id}
+                            message={message}
+                            seen={message.id === lastSeenId}
+                            onRetry={matched ? () => chat.retry(message) : undefined}
+                            t={t}
+                        />
                     ))}
                     {matched && !talked && (
                         <div className="flex flex-wrap justify-center gap-2 py-3">
-                            <button
-                                type="button"
-                                onClick={() => void submit(t('chat.sayHiText'))}
-                                className="btn-quiet"
-                            >
+                            <button type="button" onClick={() => submit(t('chat.sayHiText'))} className="btn-quiet">
                                 {t('chat.sayHi')}
                             </button>
                             <button
@@ -246,7 +247,7 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
                                 </button>
                                 <button
                                     type="button"
-                                    onClick={() => void submit(draft, true)}
+                                    onClick={() => submit(draft, true)}
                                     className="btn-quiet text-danger"
                                 >
                                     {t('warning.sendAnyway')}
@@ -311,7 +312,7 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
                             onKeyDown={(event) => {
                                 if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                                     event.preventDefault();
-                                    void submit(draft);
+                                    submit(draft);
                                 }
                             }}
                         />
@@ -319,7 +320,7 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
                             type="button"
                             // Keeps the phone keyboard open between messages.
                             onPointerDown={(event) => event.preventDefault()}
-                            onClick={() => void submit(draft)}
+                            onClick={() => submit(draft)}
                             disabled={draft.trim() === ''}
                             aria-label={t('composer.send')}
                             className="btn-primary mb-0.5 h-11 w-11 rounded-full p-0"
@@ -351,14 +352,14 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
             )}
 
             <Sheet
-                open={reporting && matched}
+                open={reporting}
                 title={t('report.heading')}
                 closeLabel={t('common.close')}
                 onClose={() => setReporting(false)}
                 footer={
                     <div className="flex gap-3">
                         <button type="button" onClick={() => setReporting(false)} className="btn-quiet">
-                            {t('report.keep')}
+                            {t(matched ? 'report.keep' : 'report.cancel')}
                         </button>
                         <button
                             type="button"
@@ -366,12 +367,14 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
                             disabled={busy}
                             className="btn-primary flex-1 bg-danger text-surface"
                         >
-                            {busyAction === 'report' ? t('report.reporting') : t('report.confirm')}
+                            {busyAction === 'report'
+                                ? t('report.reporting')
+                                : t(matched ? 'report.confirm' : 'report.submit')}
                         </button>
                     </div>
                 }
             >
-                <p className="mb-3 text-muted">{t('report.body')}</p>
+                <p className="mb-3 text-muted">{t(matched ? 'report.body' : 'report.leftBody')}</p>
                 <fieldset>
                     <legend className="sr-only">{t('report.reasonLabel')}</legend>
                     {REPORT_REASONS.map((value) => (
@@ -392,7 +395,14 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
     );
 }
 
-function Message({ message, t }: { message: ChatMessage; t: Props['t'] }) {
+interface MessageProps {
+    message: ChatMessage;
+    seen: boolean;
+    onRetry?: () => void;
+    t: Props['t'];
+}
+
+function Message({ message, seen, onRetry, t }: MessageProps) {
     if (message.from === 'system') {
         // Stored as an i18n key so a language switch re-translates it.
         return <p className="px-6 py-1 text-center text-sm text-muted">{t(message.body)}</p>;
@@ -412,9 +422,17 @@ function Message({ message, t }: { message: ChatMessage; t: Props['t'] }) {
                 <span className="sr-only">{t(mine ? 'chat.youSaid' : 'chat.strangerSaid')}</span>
                 {message.body}
             </p>
-            <span aria-hidden="true" className="px-1 text-xs text-muted tabular-nums">
-                {formatClock(message.at)}
-            </span>
+            {message.status === 'failed' ? (
+                <button type="button" onClick={onRetry} disabled={!onRetry} className="px-1 py-1 text-sm text-danger">
+                    {t(onRetry ? 'message.retry' : 'message.failed')}
+                </button>
+            ) : (
+                <span className="px-1 text-xs text-muted tabular-nums">
+                    <span aria-hidden="true">{formatClock(message.at)}</span>
+                    {message.status === 'sending' && <span>, {t('message.sending')}</span>}
+                    {seen && <span>, {t('message.seen')}</span>}
+                </span>
+            )}
         </div>
     );
 }

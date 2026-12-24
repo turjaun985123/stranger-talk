@@ -34,6 +34,10 @@ pub fn routes(route: &mut Router) {
         .middleware(Throttle::per_minute(90).bucket("chat-messages"))
         .middleware(LimitBody::bytes(8192));
     route
+        .post("/chat/sessions/{id}/seen", chat::seen)
+        .middleware(Throttle::per_minute(120).bucket("chat-seen"))
+        .middleware(LimitBody::bytes(1024));
+    route
         .post("/chat/sessions/{id}/typing", chat::typing)
         .middleware(Throttle::per_minute(120).bucket("chat-typing"))
         .middleware(LimitBody::bytes(1024));
