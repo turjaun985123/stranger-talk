@@ -99,7 +99,9 @@ export function Sheet({ open, title, closeLabel, onClose, footer, children }: Sh
                         <Icon name="close" />
                     </button>
                 </div>
-                <div className="sheet-scroll min-h-0 overflow-y-auto overscroll-contain px-5 pb-8 scroll-pb-8">{children}</div>
+                <div className="sheet-scroll min-h-0 overflow-y-auto overscroll-contain px-5 pb-8 scroll-pb-8">
+                    {children}
+                </div>
                 {footer && <div className="border-t border-line px-5 pt-3 pb-safe">{footer}</div>}
             </div>
         </dialog>
