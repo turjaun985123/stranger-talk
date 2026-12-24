@@ -13,7 +13,7 @@
 [![Rust](https://img.shields.io/badge/Rust-1.100.1-orange.svg)](rust-toolchain.toml)
 
 [**Live**](https://strangers.turjaun.xyz) ·
-[**Download v0.1.5**](https://github.com/turjaun985123/stranger-talk/releases/tag/v0.1.5) ·
+[**Download v0.2.0**](https://github.com/turjaun985123/stranger-talk/releases/tag/v0.2.0) ·
 [Privacy model](#privacy-model) · [Matching rules](#matching-rules) · [Safety](#safety)
 
 </div>
@@ -59,13 +59,13 @@ itself: **the script alone is the whole install**. No database, login,
 or registration is needed.
 
 ```sh
-curl -LO https://github.com/turjaun985123/stranger-talk/releases/download/v0.1.5/run.sh
+curl -LO https://github.com/turjaun985123/stranger-talk/releases/download/v0.2.0/run.sh
 chmod +x run.sh
 ./run.sh
 ```
 
 Open <http://localhost:10000>. On first run `run.sh` downloads the
-pinned `stranger-talk-v0.1.5-linux-x86_64` binary from the
+pinned `stranger-talk-v0.2.0-linux-x86_64` binary from the
 [release](https://github.com/turjaun985123/stranger-talk/releases),
 verifies it against the release `sha256sums.txt` (and refuses to run
 it on a mismatch), creates `.env` with production defaults and a
