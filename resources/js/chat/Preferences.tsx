@@ -22,6 +22,9 @@ interface Props {
     onClose: () => void;
 }
 
+/** Two columns, with "Anyone" / "Not set" across the top, so five options never leave a ragged row. */
+const GENDER_GRID = 'grid grid-cols-2 gap-2 [&>*:first-child]:col-span-2';
+
 /** Edits a private copy; nothing is stored or sent until Save. Mount it only while open. */
 export function Preferences({ initial, t, onSave, onClose }: Props) {
     const [filterGender, setFilterGender] = useState(initial.filters.gender);
@@ -118,6 +121,7 @@ export function Preferences({ initial, t, onSave, onClose }: Props) {
                     label={t('filters.gender')}
                     value={filterGender}
                     onChange={setFilterGender}
+                    className={GENDER_GRID}
                     options={[{ value: null, label: t('filters.anyone') }, ...genderOptions]}
                 />
                 <div className="grid grid-cols-2 gap-3">
@@ -149,7 +153,7 @@ export function Preferences({ initial, t, onSave, onClose }: Props) {
 
             <section className="mt-6 space-y-3 border-t border-line pt-5">
                 <h3 className="font-bold">{t('interests.heading')}</h3>
-                <div className="flex flex-wrap gap-2">
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                     {INTEREST_PRESETS.map(({ tag, labelKey }) => (
                         <button
                             key={tag}
@@ -215,6 +219,7 @@ export function Preferences({ initial, t, onSave, onClose }: Props) {
                     label={t('profile.gender')}
                     value={gender}
                     onChange={setGender}
+                    className={GENDER_GRID}
                     options={[{ value: null, label: t('profile.notSet') }, ...genderOptions]}
                 />
                 <label className="block text-sm text-muted">
@@ -241,6 +246,7 @@ export function Preferences({ initial, t, onSave, onClose }: Props) {
                 />
                 {show && age.age !== null && (
                     <Choices
+                        className="grid grid-cols-2 gap-2"
                         label={t('profile.ageMode')}
                         value={ageDisplay}
                         onChange={setAgeDisplay}

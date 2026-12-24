@@ -112,8 +112,11 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
         }
     };
 
+    // The server sends display labels ("Non-binary"); map them back to translatable values.
+    const partnerGender = partner?.gender?.toLowerCase().replace('-', '');
+
     const details = [
-        partner?.gender != null && (isGenderValue(partner.gender) ? t(`gender.${partner.gender}`) : partner.gender),
+        partnerGender != null && (isGenderValue(partnerGender) ? t(`gender.${partnerGender}`) : partner?.gender),
         partner?.age != null && t('summary.age', { age: partner.age }),
         partner?.age == null && partner?.age_range != null && t('prefs.ages', { range: partner.age_range.join('–') }),
     ].filter((part): part is string => typeof part === 'string');

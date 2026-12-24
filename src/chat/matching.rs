@@ -255,9 +255,11 @@ fn normalize_interest(raw: &str) -> Result<String, ValidationError> {
         .join(" ")
         .to_lowercase();
     let length = tag.chars().count();
-    let allowed = tag
-        .chars()
-        .all(|character| character.is_alphanumeric() || character == ' ' || character == '-');
+    let allowed = tag.chars().all(|character| {
+        // The virama and other Bangla marks are not "alphanumeric", nor are the joiners.
+        character.is_alphanumeric()
+            || matches!(character, ' ' | '-' | '\u{0980}'..='\u{09FF}' | '\u{200C}' | '\u{200D}')
+    });
     if !(MIN_INTEREST_CHARS..=MAX_INTEREST_CHARS).contains(&length) || !allowed {
         return Err(ValidationError::InterestInvalid);
     }
@@ -375,6 +377,12 @@ mod tests {
 
     fn join(shown: ShownProfile, filters: Filters) -> JoinRequest {
         validate_join(true, Mode::World, StartStyle::Filter, shown, filters, &[]).expect("valid join")
+    }
+
+    #[test]
+    fn bangla_interests_with_conjuncts_are_accepted() {
+        let raw = vec!["ক্রিকেট".to_owned(), "বই পড়া".to_owned()];
+        assert_eq!(normalize_interests(&raw), Ok(raw.clone()));
     }
 
     fn join_with_interests(interests: &[&str]) -> JoinRequest {
