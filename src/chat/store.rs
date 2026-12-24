@@ -17,6 +17,9 @@ const SEARCH_TTL: Duration = Duration::from_secs(10 * 60);
 const MESSAGE_LIMIT: usize = 30;
 const MESSAGE_WINDOW: Duration = Duration::from_secs(60);
 const TYPING_INTERVAL: Duration = Duration::from_millis(1500);
+/// How long a session may go without an event stream before it is treated as
+/// abandoned: no longer matchable, and dropped from any room.
+const UNCONNECTED_GRACE: Duration = Duration::from_secs(30);
 const ICEBREAKER_COOLDOWN: Duration = Duration::from_secs(20);
 
 /// Curated icebreaker prompts: respectful, and none asks for personal
@@ -116,6 +119,8 @@ struct Session {
     connected: bool,
     connection_generation: u64,
     events: Option<mpsc::UnboundedSender<Value>>,
+    /// Messages that arrived before the event stream opened.
+    backlog: Vec<Value>,
     message_times: VecDeque<Instant>,
     last_typing: Option<Instant>,
     last_icebreaker: Option<Instant>,
@@ -188,6 +193,7 @@ impl ChatStore {
                 connected: false,
                 connection_generation: 0,
                 events: None,
+                backlog: Vec::new(),
                 message_times: VecDeque::new(),
                 last_typing: None,
                 last_icebreaker: None,
@@ -291,8 +297,13 @@ impl ChatStore {
             session.message_times.push_back(now);
             partner_id
         };
-        if let Some(partner) = inner.sessions.get(&partner_id) {
-            partner.send(json!({ "type": "message", "body": body }));
+        if let Some(partner) = inner.sessions.get_mut(&partner_id) {
+            let event = json!({ "type": "message", "body": body });
+            if partner.events.is_some() {
+                partner.send(event);
+            } else if partner.backlog.len() < MESSAGE_LIMIT {
+                partner.backlog.push(event);
+            }
         }
         Ok(json!({ "state": "matched" }))
     }
@@ -373,9 +384,16 @@ impl ChatStore {
     pub fn report(&self, id: &str, token: &str, reason: Option<ReportReason>) -> Result<Value, ChatError> {
         let mut inner = self.lock();
         authorize(&mut inner, id, token)?;
-        inner.report_count += 1;
-        if let Some(reason) = reason {
-            *inner.report_counts.entry(reason).or_insert(0) += 1;
+        // Only a live chat can be reported, so the counts cannot be padded.
+        let chatting = matches!(
+            inner.sessions.get(id).map(|session| &session.state),
+            Some(State::Matched { .. })
+        );
+        if chatting {
+            inner.report_count += 1;
+            if let Some(reason) = reason {
+                *inner.report_counts.entry(reason).or_insert(0) += 1;
+            }
         }
         end_room(&mut inner, id, "left");
         Ok(json!({ "state": "idle", "reported": true }))
@@ -414,6 +432,9 @@ impl ChatStore {
             session.connection_generation += 1;
             session.connected = true;
             session.last_seen = Instant::now();
+            for event in session.backlog.drain(..) {
+                let _ = sender.send(event);
+            }
             session.events = Some(sender);
             (session.connection_generation, session.state.clone())
         };
@@ -585,6 +606,7 @@ fn attempt_match(inner: &mut Inner, id: &str, waited: Duration) -> Option<Value>
         .sessions
         .iter()
         .filter(|(other_id, session)| other_id.as_str() != id && session.state == State::Searching)
+        .filter(|(_, session)| !is_abandoned(session, now))
         .filter_map(|(other_id, session)| {
             session.request.clone().map(|request| Waiting {
                 id: other_id.clone(),
@@ -629,6 +651,7 @@ fn end_room(inner: &mut Inner, id: &str, reason: &str) {
     };
     if let Some(me) = inner.sessions.get_mut(id) {
         me.state = State::Idle;
+        me.backlog.clear();
         me.last_icebreaker = None;
         me.excluded.insert(partner_id.clone());
     }
@@ -640,10 +663,15 @@ fn end_room(inner: &mut Inner, id: &str, reason: &str) {
         {
             partner.state = State::Idle;
         }
+        partner.backlog.clear();
         partner.last_icebreaker = None;
         partner.excluded.insert(id.to_owned());
         partner.send(json!({ "type": "partner_left", "reason": reason }));
     }
+}
+
+fn is_abandoned(session: &Session, now: Instant) -> bool {
+    !session.connected && now.duration_since(session.last_seen) > UNCONNECTED_GRACE
 }
 
 /// Drop stale sessions and searches. Runs on join/search/subscribe so no
@@ -666,6 +694,15 @@ fn sweep(inner: &mut Inner) {
             session.searching_since = None;
             session.send(json!({ "type": "search_timeout" }));
         }
+    }
+    let abandoned: Vec<String> = inner
+        .sessions
+        .iter()
+        .filter(|(_, session)| matches!(session.state, State::Matched { .. }) && is_abandoned(session, now))
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in abandoned {
+        end_room(inner, &id, "left");
     }
     inner.sessions.retain(|_, session| {
         session.connected || session.state != State::Idle || now.duration_since(session.last_seen) <= SESSION_IDLE_TTL
@@ -787,6 +824,40 @@ mod tests {
         assert_eq!(event["type"], "message");
         assert_eq!(event["body"], "hello stranger");
         assert!(a_events.try_recv().is_err());
+    }
+
+    fn go_silent(store: &ChatStore, id: &str) {
+        let mut inner = store.lock();
+        inner.sessions.get_mut(id).unwrap().last_seen = Instant::now().checked_sub(Duration::from_secs(31)).unwrap();
+    }
+
+    #[test]
+    fn abandoned_sessions_are_not_matched() {
+        let store = ChatStore::new();
+        let (ghost, _, _) = join(&store);
+        go_silent(&store, &ghost);
+        let (_, _, second) = join(&store);
+        assert_eq!(second["state"], "searching");
+    }
+
+    #[test]
+    fn a_room_with_a_partner_who_never_connected_is_closed() {
+        let store = ChatStore::new();
+        let (ghost, _, _) = join(&store);
+        let (id, token, _) = join(&store);
+        go_silent(&store, &ghost);
+        store.counts();
+        assert_eq!(store.poll(&id, &token).unwrap()["state"], "idle");
+    }
+
+    #[test]
+    fn early_messages_are_delivered_when_the_stream_opens() {
+        let store = ChatStore::new();
+        let (a_id, a_token, _) = join(&store);
+        let (b_id, b_token, _) = join(&store);
+        store.message(&a_id, &a_token, "early".to_owned()).unwrap();
+        let (mut b_events, _, _) = store.subscribe(&b_id, &b_token).unwrap();
+        assert_eq!(b_events.try_recv().unwrap()["body"], "early");
     }
 
     #[test]
@@ -941,6 +1012,22 @@ mod tests {
         store.report(&a_id, &a_token, Some(ReportReason::Spam)).unwrap();
         assert_eq!(store.report_count_for(ReportReason::Spam), 1);
         assert_eq!(store.report_count_for(ReportReason::Harassment), 0);
+    }
+
+    #[test]
+    fn reports_outside_a_live_chat_are_not_counted() {
+        let store = ChatStore::new();
+        let (a_id, a_token, _) = join(&store);
+        // Still searching: there is no partner to report.
+        store.report(&a_id, &a_token, Some(ReportReason::Spam)).unwrap();
+        assert_eq!(store.report_count_for(ReportReason::Spam), 0);
+
+        let (b_id, b_token, _) = join(&store);
+        let _ = join(&store);
+        store.report(&b_id, &b_token, Some(ReportReason::Spam)).unwrap();
+        // The chat has ended, so reporting again cannot pad the count.
+        store.report(&b_id, &b_token, Some(ReportReason::Spam)).unwrap();
+        assert_eq!(store.report_count_for(ReportReason::Spam), 1);
     }
 
     #[test]

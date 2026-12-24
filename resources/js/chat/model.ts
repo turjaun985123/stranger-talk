@@ -199,7 +199,8 @@ export function parseAgeText(text: string): { age: number | null; valid: boolean
 /** Normalize an interest tag, or null when it is not 2–24 usable characters. */
 export function normalizeInterest(raw: string): string | null {
     const tag = raw.trim().replace(/^#+/, '').trim().toLowerCase().replace(/\s+/g, ' ');
-    if (tag.length < 2 || tag.length > 24) {
+    const allowed = /^(?:[\p{L}\p{M}\p{N} -]|\u200c|\u200d)+$/u.test(tag);
+    if (tag.length < 2 || tag.length > 24 || !allowed) {
         return null;
     }
     return tag;
@@ -372,9 +373,12 @@ export type BannerMessage = { key: string; vars?: TranslateVars } | { verbatim: 
 export class ApiError extends Error {
     readonly banner: BannerMessage;
 
-    constructor(banner: BannerMessage) {
+    readonly status: number;
+
+    constructor(banner: BannerMessage, status = 0) {
         super('verbatim' in banner ? banner.verbatim : banner.key);
         this.banner = banner;
+        this.status = status;
     }
 }
 
@@ -413,6 +417,7 @@ export async function api<T>(path: string, body: Record<string, unknown>): Promi
             serverMessage !== null
                 ? { verbatim: serverMessage }
                 : { key: 'error.http', vars: { status: response.status } },
+            response.status,
         );
     }
     return data as T;

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { icebreakerText } from '../i18n';
 import type { Language } from '../i18n';
-import { ICEBREAKER_COOLDOWN_SECONDS, api, errorBanner, partnerLeftKey, sessionPath } from './model';
+import { ApiError, ICEBREAKER_COOLDOWN_SECONDS, api, errorBanner, partnerLeftKey, sessionPath } from './model';
 import type {
     BannerMessage,
     ChatMessage,
@@ -280,6 +280,12 @@ export function useStrangerChat(language: Language, alerts: boolean) {
             eventSourceRef.current?.close();
             const url = `${sessionPath(session, 'events')}?token=${encodeURIComponent(session.token)}`;
             const source = new EventSource(url);
+            // A refused reconnect (unknown session) closes the stream for good.
+            source.onerror = () => {
+                if (source.readyState === EventSource.CLOSED && eventSourceRef.current === source) {
+                    handleStreamEvent('</stream>');
+                }
+            };
             source.addEventListener('update', (event: Event) => {
                 if (event instanceof MessageEvent && typeof event.data === 'string') {
                     handleStreamEvent(event.data);
@@ -302,13 +308,22 @@ export function useStrangerChat(language: Language, alerts: boolean) {
             setBusyAction('start');
             try {
                 const existing = sessionRef.current;
+                let resumed = false;
                 if (existing) {
-                    const data = await api<StateResponse>(sessionPath(existing, 'search'), {
-                        ...body,
-                        token: existing.token,
-                    });
-                    applyStateResponse(data);
-                } else {
+                    try {
+                        const data = await api<StateResponse>(sessionPath(existing, 'search'), {
+                            ...body,
+                            token: existing.token,
+                        });
+                        applyStateResponse(data);
+                        resumed = true;
+                    } catch (caught) {
+                        // Expired, or the server restarted: fall through and join afresh.
+                        if (!(caught instanceof ApiError) || caught.status !== 401) throw caught;
+                        sessionRef.current = null;
+                    }
+                }
+                if (!resumed) {
                     const data = await api<JoinResponse>('/api/chat/sessions', { ...body });
                     const session: Session = { id: data.session_id, token: data.token };
                     sessionRef.current = session;
