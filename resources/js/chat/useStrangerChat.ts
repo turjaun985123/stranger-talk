@@ -2,7 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { icebreakerText } from '../i18n';
 import type { Language } from '../i18n';
-import { ApiError, ICEBREAKER_COOLDOWN_SECONDS, api, clientId, errorBanner, partnerLeftKey, sessionPath } from './model';
+import {
+    ApiError,
+    ICEBREAKER_COOLDOWN_SECONDS,
+    api,
+    clientId,
+    errorBanner,
+    partnerLeftKey,
+    sessionPath,
+} from './model';
 import type {
     BannerMessage,
     ChatMessage,

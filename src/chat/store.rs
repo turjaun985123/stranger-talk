@@ -657,7 +657,9 @@ fn counts_json(inner: &Inner) -> Value {
         person.1 |= session.state == State::Searching;
     }
     let tally = |only: Option<Mode>| {
-        let chosen = people.values().filter(|(mode, _)| only.is_none_or(|wanted| *mode == wanted));
+        let chosen = people
+            .values()
+            .filter(|(mode, _)| only.is_none_or(|wanted| *mode == wanted));
         let online = chosen.clone().count();
         let waiting = chosen.filter(|(_, waiting)| *waiting).count();
         (online, waiting)
@@ -874,7 +876,9 @@ fn sweep(inner: &mut Inner) {
     for id in abandoned {
         end_room(inner, &id, "disconnected");
     }
-    inner.present.retain(|_, (seen, _)| now.duration_since(*seen) <= PRESENCE_TTL);
+    inner
+        .present
+        .retain(|_, (seen, _)| now.duration_since(*seen) <= PRESENCE_TTL);
     inner.blocked.retain(|_, until| now < *until);
     inner.reports.retain(|_, reports| {
         reports.retain(|(_, at)| now.duration_since(*at) <= REPORT_WINDOW);
