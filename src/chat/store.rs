@@ -1,9 +1,9 @@
 //! Ephemeral in-memory chat state. Nothing here is persisted: sessions,
 //! rooms, and messages live only for the life of the process, and a restart
 //! forgets every conversation. Reports are counted by category, never
-//! stored with content or profile data. To block repeat offenders, client
-//! networks are kept only as salted hashes, for as long as a report or a
-//! block lasts.
+//! stored with content or profile data. Each browser sends a random id,
+//! held only as a salted hash, to block repeat offenders and to count each
+//! visitor once.
 
 use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -27,12 +27,15 @@ const UNCONNECTED_GRACE: Duration = Duration::from_secs(30);
 const ICEBREAKER_COOLDOWN: Duration = Duration::from_secs(20);
 /// How long a chat waits for a dropped event stream to come back.
 pub const RECONNECT_GRACE: Duration = Duration::from_secs(20);
-/// This many reports from different networks within the window blocks a network.
+/// This many reports from different browsers within the window blocks a browser.
 const BLOCK_THRESHOLD: usize = 3;
 const REPORT_WINDOW: Duration = Duration::from_secs(60 * 60);
 const BLOCK_DURATION: Duration = Duration::from_secs(30 * 60);
+/// How long a lobby visitor stays counted after their last check-in. Hidden
+/// tabs may only run timers once a minute.
+const PRESENCE_TTL: Duration = Duration::from_secs(70);
 
-/// A salted hash of a client's network; the address itself is never stored.
+/// A salted hash of a browser's random id.
 pub type ClientKey = u64;
 
 /// Curated icebreaker prompts: respectful, and none asks for personal
@@ -183,7 +186,9 @@ struct Inner {
     // Counted for moderation visibility; only read back in tests for now.
     #[allow(dead_code)]
     report_counts: HashMap<ReportReason, u64>,
-    /// Recent reports against a network: who reported it, and when.
+    /// Visitors who checked in from the lobby: when, and which mode they picked.
+    present: HashMap<ClientKey, (Instant, Mode)>,
+    /// Recent reports against a browser: who reported it, and when.
     reports: HashMap<ClientKey, Vec<(ClientKey, Instant)>>,
     blocked: HashMap<ClientKey, Instant>,
 }
@@ -258,8 +263,16 @@ impl ChatStore {
         }))
     }
 
-    pub fn client_key(&self, network: &str) -> ClientKey {
-        self.salt.hash_one(network)
+    pub fn client_key(&self, browser_id: &str) -> ClientKey {
+        self.salt.hash_one(browser_id)
+    }
+
+    /// Record that a browser has the site open, and return fresh counts.
+    pub fn presence(&self, client: ClientKey, mode: Mode) -> Value {
+        let mut inner = self.lock();
+        inner.present.insert(client, (Instant::now(), mode));
+        sweep(&mut inner);
+        counts_json(&inner)
     }
 
     /// Search again from idle (after End / Report / partner left), with the
@@ -615,33 +628,45 @@ fn state_name(state: &State) -> &'static str {
     }
 }
 
-/// `online` counts everyone connected, searching, or matched; `waiting`
-/// counts only those still searching. Totals plus per-mode aggregates —
-/// mode is the self-selected pool, never an inferred location.
+/// `online` counts each browser once: in the lobby, searching, or matched.
+/// `waiting` counts those still searching. Mode is the self-selected pool,
+/// never an inferred location.
 fn counts_json(inner: &Inner) -> Value {
-    fn tally<'a>(sessions: impl Iterator<Item = &'a Session>) -> (usize, usize) {
-        let mut online = 0;
-        let mut waiting = 0;
-        for session in sessions {
-            if session.connected || session.state != State::Idle {
-                online += 1;
-            }
-            if session.state == State::Searching {
-                waiting += 1;
-            }
+    // Keyed by browser, or by session id when there is no browser id.
+    let mut people: HashMap<(Option<ClientKey>, &str), (Mode, bool)> = inner
+        .present
+        .iter()
+        .map(|(client, (_, mode))| ((Some(*client), ""), (*mode, false)))
+        .collect();
+    for (id, session) in &inner.sessions {
+        if !session.connected && session.state == State::Idle {
+            continue;
         }
-        (online, waiting)
+        let Some(mode) = session.request.as_ref().map(|request| request.mode) else {
+            continue;
+        };
+        let key = match session.client {
+            Some(client) => (Some(client), ""),
+            None => (None, id.as_str()),
+        };
+        let person = people.entry(key).or_insert((mode, false));
+        // A search or chat says more about the mode than the lobby does.
+        if session.state != State::Idle {
+            person.0 = mode;
+        }
+        person.1 |= session.state == State::Searching;
     }
-    let (online, waiting) = tally(inner.sessions.values());
+    let tally = |only: Option<Mode>| {
+        let chosen = people.values().filter(|(mode, _)| only.is_none_or(|wanted| *mode == wanted));
+        let online = chosen.clone().count();
+        let waiting = chosen.filter(|(_, waiting)| *waiting).count();
+        (online, waiting)
+    };
     let mode_counts = |mode: Mode| {
-        let (online, waiting) = tally(
-            inner
-                .sessions
-                .values()
-                .filter(|session| session.request.as_ref().is_some_and(|request| request.mode == mode)),
-        );
+        let (online, waiting) = tally(Some(mode));
         json!({ "online": online, "waiting": waiting })
     };
+    let (online, waiting) = tally(None);
     json!({
         "online": online,
         "waiting": waiting,
@@ -787,7 +812,7 @@ fn end_room(inner: &mut Inner, id: &str, reason: &str) {
 }
 
 fn record_report(inner: &mut Inner, reporter: ClientKey, reported: ClientKey) {
-    // Never block a network on its own say-so: people can share one address.
+    // Two tabs of one browser must not be able to block it.
     if reporter == reported {
         return;
     }
@@ -849,6 +874,7 @@ fn sweep(inner: &mut Inner) {
     for id in abandoned {
         end_room(inner, &id, "disconnected");
     }
+    inner.present.retain(|_, (seen, _)| now.duration_since(*seen) <= PRESENCE_TTL);
     inner.blocked.retain(|_, until| now < *until);
     inner.reports.retain(|_, reports| {
         reports.retain(|(_, at)| now.duration_since(*at) <= REPORT_WINDOW);
@@ -1100,7 +1126,7 @@ mod tests {
     }
 
     #[test]
-    fn reports_from_three_networks_block_for_a_while() {
+    fn reports_from_three_browsers_block_for_a_while() {
         let store = ChatStore::new();
         report_once(&store, "one", "bad");
         report_once(&store, "one", "bad");
@@ -1116,6 +1142,19 @@ mod tests {
             .values_mut()
             .for_each(|until| *until = Instant::now());
         assert!(can_join(&store, "bad"));
+    }
+
+    #[test]
+    fn each_browser_is_counted_once_including_the_lobby() {
+        let store = ChatStore::new();
+        let one = store.client_key("one");
+        store.presence(one, Mode::World);
+        let counts = store.presence(store.client_key("two"), Mode::Bangladesh);
+        assert_eq!(counts["online"], 2);
+        store.join(request(), Some(one)).unwrap();
+        let counts = store.presence(one, Mode::World);
+        assert_eq!(counts["online"], 2);
+        assert_eq!(counts["waiting"], 1);
     }
 
     #[test]

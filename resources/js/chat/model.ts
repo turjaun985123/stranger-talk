@@ -523,3 +523,26 @@ export function buildJoinBody(mode: Mode, { profile, filters, interests }: Prefs
         age_max: filters.ageMax,
     };
 }
+
+const CLIENT_ID_KEY = 'strangertalk.client';
+let memoryClientId: string | null = null;
+
+/** A random id for this browser. Not cleared with the preferences, or a block would be too. */
+export function clientId(): string {
+    try {
+        const stored = window.localStorage.getItem(CLIENT_ID_KEY);
+        if (stored !== null && stored.length >= 16 && stored.length <= 64) return stored;
+    } catch {
+        /* storage blocked: fall back to an id for this tab */
+    }
+    // getRandomValues, unlike randomUUID, also works over plain HTTP.
+    memoryClientId ??= Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+        byte.toString(16).padStart(2, '0'),
+    ).join('');
+    try {
+        window.localStorage.setItem(CLIENT_ID_KEY, memoryClientId);
+    } catch {
+        /* kept in memory only */
+    }
+    return memoryClientId;
+}

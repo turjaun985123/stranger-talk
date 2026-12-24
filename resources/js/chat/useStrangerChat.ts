@@ -2,11 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { icebreakerText } from '../i18n';
 import type { Language } from '../i18n';
-import { ApiError, ICEBREAKER_COOLDOWN_SECONDS, api, errorBanner, partnerLeftKey, sessionPath } from './model';
+import { ApiError, ICEBREAKER_COOLDOWN_SECONDS, api, clientId, errorBanner, partnerLeftKey, sessionPath } from './model';
 import type {
     BannerMessage,
     ChatMessage,
     Counts,
+    Mode,
     IcebreakerResponse,
     JoinBody,
     JoinResponse,
@@ -19,7 +20,7 @@ import type {
 } from './model';
 
 /** Everything that talks to the chat API. Views only read state and call actions. */
-export function useStrangerChat(language: Language, alerts: boolean) {
+export function useStrangerChat(language: Language, alerts: boolean, mode: Mode) {
     const [counts, setCounts] = useState<Counts | null>(null);
     const [searchElapsed, setSearchElapsed] = useState(0);
     const [icebreakerCooldown, setIcebreakerCooldown] = useState(0);
@@ -368,7 +369,7 @@ export function useStrangerChat(language: Language, alerts: boolean) {
                     }
                 }
                 if (!resumed) {
-                    const data = await api<JoinResponse>('/api/chat/sessions', { ...body });
+                    const data = await api<JoinResponse>('/api/chat/sessions', { ...body, client_id: clientId() });
                     const session: Session = { id: data.session_id, token: data.token };
                     sessionRef.current = session;
                     leftRef.current = false;
@@ -684,9 +685,7 @@ export function useStrangerChat(language: Language, alerts: boolean) {
         let cancelled = false;
         const fetchCounts = async () => {
             try {
-                const response = await fetch('/api/chat/counts', { headers: { Accept: 'application/json' } });
-                if (!response.ok) return;
-                const data = (await response.json()) as Counts;
+                const data = await api<Counts>('/api/chat/presence', { client_id: clientId(), mode });
                 if (!cancelled) {
                     applyCounts(data);
                 }
@@ -700,7 +699,7 @@ export function useStrangerChat(language: Language, alerts: boolean) {
             cancelled = true;
             window.clearInterval(timer);
         };
-    }, [applyCounts, phase]);
+    }, [applyCounts, mode, phase]);
 
     useEffect(() => {
         if (icebreakerCooldown <= 0) {

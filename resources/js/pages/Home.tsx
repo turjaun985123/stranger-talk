@@ -41,7 +41,7 @@ export default function Home({ appName }: Props) {
     const [sheet, setSheet] = useState<'prefs' | 'settings' | null>(null);
     const [confirmingClear, setConfirmingClear] = useState(false);
 
-    const chat = useStrangerChat(settings.language, settings.alerts);
+    const chat = useStrangerChat(settings.language, settings.alerts, settings.mode);
     const { phase, counts, error, notice, busyAction, searchElapsed, setNotice } = chat;
 
     const install = useInstall();

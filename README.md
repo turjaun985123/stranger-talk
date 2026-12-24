@@ -64,10 +64,11 @@ verification in this project. GitHub Actions CI is the only judge.
   category only, without chat content or profile data. The live
   online/waiting counts (totals and per mode) are bare aggregates.
 - **Repeat offenders are blocked for a while.** Reports from three
-  different networks within an hour stop the reported network from
-  starting new chats for 30 minutes. Only a salted hash of the network
-  (IPv4 address or IPv6 `/64`) is held, in memory. People who share an
-  address, common on mobile carriers, are blocked together.
+  different browsers within an hour stop the reported browser from
+  starting new chats for 30 minutes. Each browser keeps a random id in
+  local storage; the server holds only a salted hash of it, in memory.
+  IP addresses are not used for blocking. A private window or clearing
+  site data gives a new id, so this deters rather than prevents.
 - Your partner sees shown gender/age as chips (exact age, an age range,
   or "Not shared") and only the interests you have **in common** — never
   your full tag list.

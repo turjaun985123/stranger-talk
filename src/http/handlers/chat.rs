@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use laravel::http::sse::EventStream;
 use laravel::prelude::*;
-use laravel::validation::ValidRequest;
 use serde_json::Value;
 
 use crate::chat::matching::{
@@ -18,6 +17,8 @@ use crate::chat::store::{ChatError, ChatStore, RECONNECT_GRACE, ReportReason};
 #[laravel::input]
 #[validate(anyone)]
 pub struct JoinInput {
+    #[validate(required, min_length(16), max_length(64))]
+    pub client_id: String,
     pub adult_confirmed: bool,
     #[validate(one_of(["world", "bangladesh"]))]
     pub mode: String,
@@ -39,6 +40,15 @@ pub struct JoinInput {
     pub age_min: u8,
     #[validate(min_value(18), max_value(99), gte(age_min))]
     pub age_max: u8,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct PresenceInput {
+    #[validate(required, min_length(16), max_length(64))]
+    pub client_id: String,
+    #[validate(one_of(["world", "bangladesh"]))]
+    pub mode: String,
 }
 
 #[laravel::input]
@@ -162,8 +172,8 @@ fn respond(result: Result<Value, ChatError>) -> laravel::Result<Json<Value>> {
     }
 }
 
-pub async fn join(store: Inject<ChatStore>, input: ValidRequest<JoinInput>) -> laravel::Result<Json<Value>> {
-    let client = store.client_key(&input.request().ip_network());
+pub async fn join(store: Inject<ChatStore>, Valid(input): Valid<JoinInput>) -> laravel::Result<Json<Value>> {
+    let client = store.client_key(&input.client_id);
     let request = shown_profile(
         &input.shown_gender,
         input.shown_age,
@@ -231,6 +241,15 @@ pub async fn poll(
 
 pub async fn counts(store: Inject<ChatStore>) -> laravel::Result<Json<Value>> {
     Ok(Json(store.counts()))
+}
+
+pub async fn presence(store: Inject<ChatStore>, Valid(input): Valid<PresenceInput>) -> laravel::Result<Json<Value>> {
+    let mode = if input.mode == "bangladesh" {
+        Mode::Bangladesh
+    } else {
+        Mode::World
+    };
+    Ok(Json(store.presence(store.client_key(&input.client_id), mode)))
 }
 
 pub async fn cancel(
