@@ -13,7 +13,7 @@
 [![Rust](https://img.shields.io/badge/Rust-1.100.1-orange.svg)](rust-toolchain.toml)
 
 [**Live demo**](https://enhanced-mutt-gratefully.ngrok-free.app) ·
-[**Download v0.1.1**](https://github.com/turjaun985123/stranger-talk/releases/tag/v0.1.1) ·
+[**Download v0.1.2**](https://github.com/turjaun985123/stranger-talk/releases/tag/v0.1.2) ·
 [Privacy model](#privacy-model) · [Matching rules](#matching-rules) · [Safety](#safety)
 
 </div>
@@ -59,13 +59,13 @@ itself: **the script alone is the whole install**. No database, login,
 or registration is needed.
 
 ```sh
-curl -LO https://github.com/turjaun985123/stranger-talk/releases/download/v0.1.1/run.sh
+curl -LO https://github.com/turjaun985123/stranger-talk/releases/download/v0.1.2/run.sh
 chmod +x run.sh
 ./run.sh
 ```
 
 Open <http://localhost:10000>. On first run `run.sh` downloads the
-pinned `stranger-talk-v0.1.1-linux-x86_64` binary from the
+pinned `stranger-talk-v0.1.2-linux-x86_64` binary from the
 [release](https://github.com/turjaun985123/stranger-talk/releases),
 verifies it against the release `sha256sums.txt` (and refuses to run
 it on a mismatch), creates `.env` with production defaults and a
@@ -78,8 +78,21 @@ with the binary already beside `run.sh`, nothing is downloaded. Files
 in a `public/` + `resources/views/` bundle beside the binary, as in
 the hosted deployment, take precedence over the embedded copies.
 
-> The release binary targets **Linux x86_64**. For public hosting, run
+> The release binary targets **Linux x86_64** and is statically linked
+> (musl), so it runs on older-glibc hosts too. For public hosting, run
 > one process behind an HTTPS reverse proxy.
+
+### Deploy on Render
+
+Create a **Web Service** from this repo (or any repo containing only
+`run.sh`) with start command `./run.sh` — no build command needed.
+`run.sh` downloads the release binary itself, respects Render's `PORT`
+(default 10000), and takes `APP_URL` from Render's
+`RENDER_EXTERNAL_URL` so trusted-host checks pass. Set `APP_URL`
+explicitly in the service environment if you attach a custom domain.
+Note the free tier sleeps when idle and its filesystem is ephemeral:
+each wake re-downloads the binary and mints a fresh `APP_KEY` (fine —
+sessions are cookies and chat state is RAM-only).
 
 ## Privacy model
 
@@ -281,8 +294,8 @@ Releases are published by CI, never by hand. Bump `version` in
 push the matching tag:
 
 ```sh
-git tag v0.1.1
-git push origin v0.1.1
+git tag v0.1.2
+git push origin v0.1.2
 ```
 
 The `Release` workflow ([`release.yml`](.github/workflows/release.yml))

@@ -50,6 +50,34 @@ export function Sheet({ open, title, closeLabel, onClose, footer, children }: Sh
         }
     }, [open]);
 
+    // Lock page scroll while the sheet is open: a modal dialog alone
+    // leaves the page scrollbar visible beside the sheet's own, which
+    // reads as two sliders. Padding compensates for the removed
+    // scrollbar so the page behind does not shift.
+    useEffect(() => {
+        if (!open) {
+            return;
+        }
+        const root = document.documentElement;
+        const body = document.body;
+        const previous = {
+            rootOverflow: root.style.overflow,
+            bodyOverflow: body.style.overflow,
+            bodyPaddingRight: body.style.paddingRight,
+        };
+        const scrollbarWidth = window.innerWidth - root.clientWidth;
+        root.style.overflow = 'hidden';
+        body.style.overflow = 'hidden';
+        if (scrollbarWidth > 0) {
+            body.style.paddingRight = `${scrollbarWidth}px`;
+        }
+        return () => {
+            root.style.overflow = previous.rootOverflow;
+            body.style.overflow = previous.bodyOverflow;
+            body.style.paddingRight = previous.bodyPaddingRight;
+        };
+    }, [open]);
+
     if (!open) {
         return null;
     }
@@ -71,7 +99,9 @@ export function Sheet({ open, title, closeLabel, onClose, footer, children }: Sh
                         <Icon name="close" />
                     </button>
                 </div>
-                <div className="min-h-0 overflow-y-auto overscroll-contain px-5 pb-8 scroll-pb-8">{children}</div>
+                <div className="sheet-scroll min-h-0 overflow-y-auto overscroll-contain px-5 pb-8 scroll-pb-8">
+                    {children}
+                </div>
                 {footer && <div className="border-t border-line px-5 pt-3 pb-safe">{footer}</div>}
             </div>
         </dialog>

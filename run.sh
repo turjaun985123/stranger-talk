@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # StrangerTalk — one script is the whole install.
 #
-#   curl -LO https://github.com/turjaun985123/stranger-talk/releases/download/v0.1.1/run.sh
+#   curl -LO https://github.com/turjaun985123/stranger-talk/releases/download/v0.1.2/run.sh
 #   chmod +x run.sh
 #   ./run.sh
 #
@@ -16,7 +16,7 @@ cd "$(dirname "$0")"
 
 PORT="${PORT:-10000}"
 HOST="${HOST:-0.0.0.0}"
-VERSION="${VERSION:-v0.1.1}"
+VERSION="${VERSION:-v0.1.2}"
 REPO="turjaun985123/stranger-talk"
 ASSET="stranger-talk-${VERSION}-linux-x86_64"
 BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
@@ -95,12 +95,17 @@ QUEUE_CONNECTION=sync
 BROADCAST_CONNECTION=discard
 EOF
     fi
-    # Production defaults for the freshly created file only.
+    # Production defaults for the freshly created file only. APP_URL
+    # comes from the environment when set (Render provides
+    # RENDER_EXTERNAL_URL), else localhost — trusted-host checks
+    # expect the public host, so this matters behind a proxy.
+    app_url="${APP_URL:-${RENDER_EXTERNAL_URL:-http://localhost:${PORT}}}"
     sed -i \
         -e 's|^APP_ENV=.*|APP_ENV=production|' \
         -e 's|^APP_DEBUG=.*|APP_DEBUG=false|' \
-        -e "s|^APP_URL=.*|APP_URL=http://localhost:${PORT}|" \
+        -e "s|^APP_URL=.*|APP_URL=${app_url}|" \
         ".env"
+    unset app_url
     chmod 600 ".env"
     echo "Created .env (production defaults, port ${PORT})"
 fi
