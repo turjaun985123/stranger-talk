@@ -135,6 +135,11 @@
     .sheet[open] {
         display: flex;
         flex-direction: column;
+        /* Definite height, not content-based: with only max-height the
+           dialog re-shrink-wraps when a section expands (turning on
+           "Show this to strangers"), halving the scroll area, lifting
+           the footer to mid-sheet and leaving a dead blank area below. */
+        height: min(88dvh, 46rem);
     }
 
     /* The sheet's one scrollbar: thin and quiet, theme-coloured. */
