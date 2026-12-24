@@ -16,7 +16,7 @@ pub fn configure() -> ApplicationBuilder {
             routing.web(routes::web::routes).api(routes::api::routes).health("/up");
         })
         .with_middleware(|middleware, _| {
-            // Hosting runs behind a same-host reverse proxy (ngrok tunnel):
+            // Hosting runs behind a same-host reverse proxy:
             // trust only loopback so request.ip() is the real client and
             // per-IP rate limits stay per-user, not one shared bucket.
             middleware.trust_proxies(["127.0.0.1/32", "::1/128"]);

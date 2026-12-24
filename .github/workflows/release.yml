@@ -149,7 +149,7 @@ jobs:
                   the visitor's browser. For public hosting run one process
                   behind an HTTPS reverse proxy.
 
-                  Live demo: https://enhanced-mutt-gratefully.ngrok-free.app
+                  Live: https://strangers.turjaun.xyz
                   EOF
                   cat dist/notes.md
 

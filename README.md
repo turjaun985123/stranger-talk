@@ -12,7 +12,7 @@
 [![Laravel Rust](https://img.shields.io/badge/Laravel_Rust-0.5.0-red.svg)](https://crates.io/crates/laravel-rust)
 [![Rust](https://img.shields.io/badge/Rust-1.100.1-orange.svg)](rust-toolchain.toml)
 
-[**Live demo**](https://enhanced-mutt-gratefully.ngrok-free.app) ·
+[**Live**](https://strangers.turjaun.xyz) ·
 [**Download v0.1.3**](https://github.com/turjaun985123/stranger-talk/releases/tag/v0.1.3) ·
 [Privacy model](#privacy-model) · [Matching rules](#matching-rules) · [Safety](#safety)
 
@@ -97,6 +97,9 @@ service — `APP_URL=https://your-domain.example` — and redeploy.
 start, so the custom host passes trusted-host checks. Without it the
 app only answers its `*.onrender.com` host and the custom domain
 gets `400 Bad Request` (while `/up` still answers).
+Latest release: **v0.1.3** (deploy marker — bumped after every
+release, see Releasing below).
+
 Note the free tier sleeps when idle and its filesystem is ephemeral:
 each wake re-downloads the binary and mints a fresh `APP_KEY` (fine —
 sessions are cookies and chat state is RAM-only).
@@ -314,6 +317,14 @@ shipped `run.sh` has its `VERSION` pin rewritten to its own tag, so
 `./run.sh` alone always downloads exactly that release and verifies
 its checksum. A manual `workflow_dispatch` run with a tag input
 re-publishes an existing tag's assets.
+
+**After every release completes, push a bump commit to `main`**
+(`chore(release): bump deploy marker vX.Y.Z`, updating the
+"Latest release" deploy-marker line in the Render section above —
+do not bump `Cargo.toml` past the released version). Render
+auto-deploy watches **commits, not GitHub releases/tags**, so the
+bump commit is what makes Render redeploy and `run.sh` download the
+new release. Watch that commit's CI too.
 
 ## Roadmap
 

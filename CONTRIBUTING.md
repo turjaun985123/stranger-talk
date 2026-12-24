@@ -20,3 +20,12 @@ Thanks for helping. A few house rules keep this project honest:
 
 Open an issue first for anything larger than a bug fix, so the design
 can be agreed before code is written.
+
+## Releasing
+
+After a release CI publish completes, push a bump commit to `main`
+(`chore(release): bump deploy marker vX.Y.Z`, updating the
+"Latest release" line in README's Render section; do not bump
+`Cargo.toml` past the released version). Render auto-deploy watches
+commits, not GitHub releases/tags — the bump commit triggers the
+redeploy that downloads the new release. Watch its CI too.
