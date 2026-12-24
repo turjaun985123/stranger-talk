@@ -13,7 +13,7 @@
 [![Rust](https://img.shields.io/badge/Rust-1.100.1-orange.svg)](rust-toolchain.toml)
 
 [**Live demo**](https://enhanced-mutt-gratefully.ngrok-free.app) ·
-[**Download v0.1.2**](https://github.com/turjaun985123/stranger-talk/releases/tag/v0.1.2) ·
+[**Download v0.1.3**](https://github.com/turjaun985123/stranger-talk/releases/tag/v0.1.3) ·
 [Privacy model](#privacy-model) · [Matching rules](#matching-rules) · [Safety](#safety)
 
 </div>
@@ -59,13 +59,13 @@ itself: **the script alone is the whole install**. No database, login,
 or registration is needed.
 
 ```sh
-curl -LO https://github.com/turjaun985123/stranger-talk/releases/download/v0.1.2/run.sh
+curl -LO https://github.com/turjaun985123/stranger-talk/releases/download/v0.1.3/run.sh
 chmod +x run.sh
 ./run.sh
 ```
 
 Open <http://localhost:10000>. On first run `run.sh` downloads the
-pinned `stranger-talk-v0.1.2-linux-x86_64` binary from the
+pinned `stranger-talk-v0.1.3-linux-x86_64` binary from the
 [release](https://github.com/turjaun985123/stranger-talk/releases),
 verifies it against the release `sha256sums.txt` (and refuses to run
 it on a mismatch), creates `.env` with production defaults and a
@@ -88,8 +88,15 @@ Create a **Web Service** from this repo (or any repo containing only
 `run.sh`) with start command `./run.sh` — no build command needed.
 `run.sh` downloads the release binary itself, respects Render's `PORT`
 (default 10000), and takes `APP_URL` from Render's
-`RENDER_EXTERNAL_URL` so trusted-host checks pass. Set `APP_URL`
-explicitly in the service environment if you attach a custom domain.
+`RENDER_EXTERNAL_URL` so trusted-host checks pass.
+
+**Custom domain:** after attaching the domain in Render (Settings →
+Custom Domains, DNS verified), set one environment variable on the
+service — `APP_URL=https://your-domain.example` — and redeploy.
+`run.sh` applies `APP_URL` from the environment to `.env` on every
+start, so the custom host passes trusted-host checks. Without it the
+app only answers its `*.onrender.com` host and the custom domain
+gets `400 Bad Request` (while `/up` still answers).
 Note the free tier sleeps when idle and its filesystem is ephemeral:
 each wake re-downloads the binary and mints a fresh `APP_KEY` (fine —
 sessions are cookies and chat state is RAM-only).
@@ -294,8 +301,8 @@ Releases are published by CI, never by hand. Bump `version` in
 push the matching tag:
 
 ```sh
-git tag v0.1.2
-git push origin v0.1.2
+git tag v0.1.3
+git push origin v0.1.3
 ```
 
 The `Release` workflow ([`release.yml`](.github/workflows/release.yml))

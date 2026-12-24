@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # StrangerTalk — one script is the whole install.
 #
-#   curl -LO https://github.com/turjaun985123/stranger-talk/releases/download/v0.1.2/run.sh
+#   curl -LO https://github.com/turjaun985123/stranger-talk/releases/download/v0.1.3/run.sh
 #   chmod +x run.sh
 #   ./run.sh
 #
@@ -16,7 +16,7 @@ cd "$(dirname "$0")"
 
 PORT="${PORT:-10000}"
 HOST="${HOST:-0.0.0.0}"
-VERSION="${VERSION:-v0.1.2}"
+VERSION="${VERSION:-v0.1.3}"
 REPO="turjaun985123/stranger-talk"
 ASSET="stranger-talk-${VERSION}-linux-x86_64"
 BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
@@ -108,6 +108,19 @@ EOF
     unset app_url
     chmod 600 ".env"
     echo "Created .env (production defaults, port ${PORT})"
+fi
+
+# APP_URL from the environment wins on EVERY start, not just first
+# .env creation — otherwise attaching a custom domain (Render:
+# set APP_URL=https://your-domain in the service environment) leaves
+# a stale .env APP_URL behind and trusted-host checks answer 400.
+if [[ -n "${APP_URL:-}" ]]; then
+    tmp_env="$(mktemp "./.env.XXXXXX")"
+    grep -v '^APP_URL=' ".env" > "$tmp_env" || true
+    printf 'APP_URL=%s\n' "$APP_URL" >> "$tmp_env"
+    chmod 600 "$tmp_env"
+    mv "$tmp_env" ".env"
+    echo "APP_URL set from environment: ${APP_URL}"
 fi
 
 # Generate an APP_KEY if none is set. The key is never printed.
