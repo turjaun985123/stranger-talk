@@ -13,7 +13,7 @@
 [![Rust](https://img.shields.io/badge/Rust-1.100.1-orange.svg)](rust-toolchain.toml)
 
 [**Live**](https://strangers.turjaun.xyz) ·
-[**Download v0.1.5**](https://github.com/turjaun985123/stranger-talk/releases/tag/v0.1.5) ·
+[**Download v0.2.0**](https://github.com/turjaun985123/stranger-talk/releases/tag/v0.2.0) ·
 [Privacy model](#privacy-model) · [Matching rules](#matching-rules) · [Safety](#safety)
 
 </div>
@@ -41,7 +41,7 @@ choose), installable as a PWA.
   [Privacy model](#privacy-model)).
 - **Live presence** — online/waiting counts per mode, each browser
   counted once, lobby included.
-- **Chat comforts** — typing indicator, seen receipts, not-sent marker
+- **Chat comforts** — quote replies, typing indicator, seen receipts, not-sent marker
   with tap-to-retry, unread count in the tab title, timestamps, emoji
   insert, shared icebreaker prompts, match sound/vibration, 20-second
   reconnect grace when a connection drops.
@@ -59,13 +59,13 @@ itself: **the script alone is the whole install**. No database, login,
 or registration is needed.
 
 ```sh
-curl -LO https://github.com/turjaun985123/stranger-talk/releases/download/v0.1.5/run.sh
+curl -LO https://github.com/turjaun985123/stranger-talk/releases/download/v0.2.0/run.sh
 chmod +x run.sh
 ./run.sh
 ```
 
 Open <http://localhost:10000>. On first run `run.sh` downloads the
-pinned `stranger-talk-v0.1.5-linux-x86_64` binary from the
+pinned `stranger-talk-v0.2.0-linux-x86_64` binary from the
 [release](https://github.com/turjaun985123/stranger-talk/releases),
 verifies it against the release `sha256sums.txt` (and refuses to run
 it on a mismatch), creates `.env` with production defaults and a
@@ -203,6 +203,14 @@ sessions are cookies and chat state is RAM-only).
   the chat immediately.
 - Shared icebreaker prompts are curated and never ask for personal
   information; either side can request one, with a 20-second cooldown.
+
+## Server limits
+
+Up to 5,000 sessions, 3 open chats per browser, 8 messages per 5 seconds,
+3 identical messages in a row and 10 skips per 30 seconds. Control and
+direction-override characters are removed from messages, which are kept to
+20 lines. A repeat block doubles each time (up to 24 hours, remembered for
+48). `GET /api/chat/stats` returns uptime and bare totals.
 
 ## Configuration
 

@@ -274,7 +274,8 @@ pub fn common_interests(a: &[String], b: &[String]) -> Vec<String> {
 
 /// Returns the trimmed message, or why it was rejected.
 pub fn validate_message(raw: &str) -> Result<String, ValidationError> {
-    let trimmed = raw.trim();
+    let cleaned = clean_message(raw);
+    let trimmed = cleaned.trim();
     if trimmed.is_empty() {
         return Err(ValidationError::MessageEmpty);
     }
@@ -282,6 +283,27 @@ pub fn validate_message(raw: &str) -> Result<String, ValidationError> {
         return Err(ValidationError::MessageTooLong);
     }
     Ok(trimmed.to_owned())
+}
+
+/// Drops control and text-direction override characters, collapses blank
+/// lines, and folds anything past 20 lines into the last one.
+fn clean_message(raw: &str) -> String {
+    let safe: String = raw
+        .chars()
+        .map(|c| if c == '\t' { ' ' } else { c })
+        .filter(|&c| c == '\n' || !(c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')))
+        .collect();
+    let mut lines: Vec<&str> = Vec::new();
+    for line in safe.lines() {
+        if !(line.trim().is_empty() && lines.last().is_some_and(|last| last.trim().is_empty())) {
+            lines.push(line);
+        }
+    }
+    let rest = lines.split_off(lines.len().min(19));
+    if !rest.is_empty() {
+        return format!("{}\n{}", lines.join("\n"), rest.join(" "));
+    }
+    lines.join("\n")
 }
 
 /// Does `shown` satisfy `filters`? A specific filter never matches a hidden
@@ -947,5 +969,11 @@ mod tests {
         )
         .unwrap();
         assert!(compatible(&random_public, &filtering));
+    }
+
+    #[test]
+    fn messages_are_cleaned() {
+        assert_eq!(validate_message("a\u{202E}b\u{7}\n\n\n\nc").unwrap(), "ab\n\nc");
+        assert_eq!(validate_message(&"x\n".repeat(40)).unwrap().lines().count(), 20);
     }
 }
