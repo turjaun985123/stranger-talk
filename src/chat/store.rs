@@ -27,6 +27,7 @@ const SKIP_LIMIT: usize = 10;
 const SKIP_WINDOW: Duration = Duration::from_secs(30);
 const MAX_BLOCK: Duration = Duration::from_secs(24 * 60 * 60);
 const STRIKE_MEMORY: Duration = Duration::from_secs(48 * 60 * 60);
+const MAX_PRESENT: usize = 20_000;
 const MESSAGE_LIMIT: usize = 30;
 const MESSAGE_WINDOW: Duration = Duration::from_secs(60);
 const TYPING_INTERVAL: Duration = Duration::from_millis(1500);
@@ -159,6 +160,8 @@ struct Session {
     reportable: Option<Option<ClientKey>>,
     message_times: VecDeque<Instant>,
     skip_times: VecDeque<Instant>,
+    seen_up_to: u64,
+    last_prompt: Option<usize>,
     /// Hash and id of the last message, and how often it repeated in a row.
     last_message: Option<(u64, Option<u64>, u32)>,
     last_typing: Option<Instant>,
@@ -210,6 +213,7 @@ struct Inner {
     strikes: HashMap<ClientKey, (u32, Instant)>,
     matches_total: u64,
     messages_total: u64,
+    waited_total: Duration,
 }
 
 impl Inner {
@@ -280,6 +284,8 @@ impl ChatStore {
                 reportable: None,
                 message_times: VecDeque::new(),
                 skip_times: VecDeque::new(),
+                seen_up_to: 0,
+                last_prompt: None,
                 last_message: None,
                 last_typing: None,
                 last_icebreaker: None,
@@ -302,7 +308,9 @@ impl ChatStore {
     /// Record that a browser has the site open, and return fresh counts.
     pub fn presence(&self, client: ClientKey, mode: Mode) -> Value {
         let mut inner = self.lock();
-        inner.present.insert(client, (Instant::now(), mode));
+        if inner.present.len() < MAX_PRESENT || inner.present.contains_key(&client) {
+            inner.present.insert(client, (Instant::now(), mode));
+        }
         sweep(&mut inner);
         counts_json(&inner)
     }
@@ -367,7 +375,18 @@ impl ChatStore {
     pub fn stats(&self) -> Value {
         let mut inner = self.lock();
         sweep(&mut inner);
+        let count = |wanted: fn(&State) -> bool| inner.sessions.values().filter(|s| wanted(&s.state)).count();
+        let reports: serde_json::Map<String, Value> = inner
+            .report_counts
+            .iter()
+            .map(|(reason, total)| (format!("{reason:?}"), json!(total)))
+            .collect();
         json!({
+            "active_chats": count(|state| matches!(state, State::Matched { .. })) / 2,
+            "waiting": count(|state| *state == State::Searching),
+            "blocked_browsers": inner.blocked.len(),
+            "average_wait_seconds": inner.waited_total.as_secs_f64() / (inner.matches_total * 2).max(1) as f64,
+            "reports": reports,
             "uptime_seconds": self.started.elapsed().as_secs(),
             "sessions": inner.sessions.len(),
             "capacity": MAX_SESSIONS,
@@ -419,7 +438,8 @@ impl ChatStore {
                 return Err(ChatError::TooManyRequests("Too many messages. Slow down a little."));
             }
             let mut hasher = std::hash::DefaultHasher::new();
-            std::hash::Hash::hash(&body, &mut hasher);
+            let folded = body.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+            std::hash::Hash::hash(&folded, &mut hasher);
             let hash = std::hash::Hasher::finish(&hasher);
             let repeats = match session.last_message {
                 // A retry of the same message is not a repeat.
@@ -449,6 +469,10 @@ impl ChatStore {
             return Ok(json!({ "state": "idle" }));
         };
         let partner_id = partner_id.clone();
+        if message_id <= session.seen_up_to {
+            return Ok(json!({ "state": "matched" }));
+        }
+        session.seen_up_to = message_id;
         if let Some(partner) = inner.sessions.get_mut(&partner_id) {
             partner.deliver(json!({ "type": "seen", "id": message_id }));
         }
@@ -498,15 +522,20 @@ impl ChatStore {
             }
             partner_id.clone()
         };
-        let index = uuid::Uuid::new_v4().as_bytes()[0] as usize % ICEBREAKERS.len();
+        let mut index = uuid::Uuid::new_v4().as_bytes()[0] as usize % ICEBREAKERS.len();
+        if inner.sessions.get(id).is_some_and(|me| me.last_prompt == Some(index)) {
+            index = (index + 1) % ICEBREAKERS.len();
+        }
         let prompt_id = format!("prompt-{}", index + 1);
         let prompt = ICEBREAKERS[index];
         let now = Instant::now();
         if let Some(me) = inner.sessions.get_mut(id) {
             me.last_icebreaker = Some(now);
+            me.last_prompt = Some(index);
         }
         if let Some(partner) = inner.sessions.get_mut(&partner_id) {
             partner.last_icebreaker = Some(now);
+            partner.last_prompt = Some(index);
             partner.send(json!({
                 "type": "icebreaker",
                 "prompt_id": prompt_id,
@@ -689,10 +718,15 @@ fn authorize<'a>(inner: &'a mut Inner, id: &str, token: &str) -> Result<&'a mut 
     let session = inner
         .sessions
         .get_mut(id)
-        .filter(|session| session.token == token)
+        .filter(|session| same_secret(&session.token, token))
         .ok_or(ChatError::Unauthorized)?;
     session.last_seen = Instant::now();
     Ok(session)
+}
+
+/// Compares every byte, so response time does not reveal how much of a token matched.
+fn same_secret(a: &str, b: &str) -> bool {
+    a.len() == b.len() && std::hint::black_box(a.bytes().zip(b.bytes()).fold(0, |diff, (x, y)| diff | (x ^ y))) == 0
 }
 
 fn state_name(state: &State) -> &'static str {
@@ -831,7 +865,9 @@ fn attempt_match(inner: &mut Inner, id: &str, waited: Duration) -> Option<Value>
         })
         .collect();
 
-    let partner_id = waiting[find_match(&waiting, &newcomer)?].id.clone();
+    let found = find_match(&waiting, &newcomer)?;
+    inner.waited_total += waited + waiting[found].waited;
+    let partner_id = waiting[found].id.clone();
     let partner_for_me = partner_json_for(inner, id, &partner_id);
     let me_for_partner = partner_json_for(inner, &partner_id, id);
     if let Some(partner) = inner.sessions.get_mut(&partner_id) {
@@ -869,6 +905,7 @@ fn end_room(inner: &mut Inner, id: &str, reason: &str) {
         me.away_since = None;
         me.reportable = partner_client;
         me.backlog.clear();
+        me.seen_up_to = 0;
         me.last_icebreaker = None;
         me.excluded.insert(partner_id.clone());
     }
@@ -883,6 +920,7 @@ fn end_room(inner: &mut Inner, id: &str, reason: &str) {
         partner.away_since = None;
         partner.reportable = Some(my_client);
         partner.backlog.clear();
+        partner.seen_up_to = 0;
         partner.last_icebreaker = None;
         partner.excluded.insert(id.to_owned());
         partner.send(json!({ "type": "partner_left", "reason": reason }));
@@ -906,6 +944,11 @@ fn record_report(inner: &mut Inner, reporter: ClientKey, reported: ClientKey) {
     let duration = (BLOCK_DURATION * 2u32.pow(strikes.min(6))).min(MAX_BLOCK);
     inner.strikes.insert(reported, (strikes + 1, now));
     inner.blocked.insert(reported, now + duration);
+    tracing::warn!(
+        minutes = duration.as_secs() / 60,
+        repeat = strikes,
+        "a browser was blocked after reports"
+    );
     for session in inner.sessions.values_mut() {
         if session.client == Some(reported) && session.state == State::Searching {
             session.state = State::Idle;
@@ -1163,6 +1206,29 @@ mod tests {
         let event = b_events.try_recv().unwrap();
         assert_eq!(event["type"], "partner_left");
         assert_eq!(event["reason"], "disconnected");
+    }
+
+    #[test]
+    fn skipping_is_limited() {
+        let store = ChatStore::new();
+        let (id, token, _) = join(&store);
+        for _ in 0..SKIP_LIMIT {
+            assert!(store.next(&id, &token).is_ok());
+        }
+        assert!(store.next(&id, &token).is_err());
+    }
+
+    #[test]
+    fn repeat_blocks_last_longer() {
+        let store = ChatStore::new();
+        let bad = store.client_key("reported-browser-0001");
+        let mut inner = store.lock();
+        for round in 0..2 {
+            for n in 0..BLOCK_THRESHOLD {
+                record_report(&mut inner, store.client_key(&format!("reporter-{round}-{n:08}")), bad);
+            }
+        }
+        assert!(inner.blocked[&bad] > Instant::now() + BLOCK_DURATION);
     }
 
     #[test]

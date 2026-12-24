@@ -970,4 +970,10 @@ mod tests {
         .unwrap();
         assert!(compatible(&random_public, &filtering));
     }
+
+    #[test]
+    fn messages_are_cleaned() {
+        assert_eq!(validate_message("a\u{202E}b\u{7}\n\n\n\nc").unwrap(), "ab\n\nc");
+        assert_eq!(validate_message(&"x\n".repeat(40)).unwrap().lines().count(), 20);
+    }
 }
