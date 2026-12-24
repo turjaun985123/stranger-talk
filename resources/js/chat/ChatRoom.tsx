@@ -8,6 +8,9 @@ import {
     containsPersonalInfo,
     formatClock,
     isGenderValue,
+    quoteLine,
+    splitQuote,
+    withQuote,
 } from './model';
 import type { ChatMessage, ReportReason } from './model';
 import { Icon, Sheet } from './ui';
@@ -30,6 +33,7 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
     const [reporting, setReporting] = useState(false);
     const [reason, setReason] = useState<ReportReason>('other');
     const [escArmed, setEscArmed] = useState(false);
+    const [replyTo, setReplyTo] = useState<string | null>(null);
 
     const scrollRef = useRef<HTMLDivElement>(null);
     const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -39,6 +43,8 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
 
     const matched = phase === 'matched';
     const busy = busyAction !== null;
+    const maxDraft = MAX_MESSAGE_LENGTH - withQuote(replyTo, '').length;
+    const said = messages.filter((message) => message.from === 'me' || message.from === 'stranger');
     const talked = messages.some((message) => message.from !== 'system');
     const lastMessage = messages.at(-1);
     const lastSeenId = messages.findLast((message) => message.status === 'seen')?.id;
@@ -50,6 +56,7 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
     if (conversationId !== seenConversation) {
         setSeenConversation(conversationId);
         setDraft('');
+        setReplyTo(null);
         setWarning(false);
         setReporting(false);
         setReason('other');
@@ -86,7 +93,8 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
 
     useEffect(() => {
         const onKey = (event: KeyboardEvent) => {
-            if (event.key !== 'Escape' || event.repeat || reporting || !matched || busy) return;
+            if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || reporting || !matched || busy)
+                return;
             event.preventDefault();
             if (escArmed) {
                 setEscArmed(false);
@@ -101,7 +109,7 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
 
     const submit = (text: string, force = false) => {
         const body = text.trim();
-        if (body === '') return;
+        if (body === '' || body.length > maxDraft) return;
         if (!force && containsPersonalInfo(body) && !warnedRef.current.has(body)) {
             setWarning(true);
             return;
@@ -109,7 +117,10 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
         warnedRef.current.add(body);
         setWarning(false);
         setEmojiOpen(false);
-        if (chat.send(body)) setDraft('');
+        if (chat.send(withQuote(replyTo, body))) {
+            setDraft('');
+            setReplyTo(null);
+        }
     };
 
     // The server sends display labels ("Non-binary"); map them back to translatable values.
@@ -196,6 +207,18 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
                     {messages.map((message) => (
                         <Message
                             key={message.id}
+                            {...splitQuote(
+                                message.body,
+                                said.filter((other) => other.id < message.id).map((other) => other.body),
+                            )}
+                            onReply={
+                                matched && said.includes(message) && message.status !== 'failed'
+                                    ? (text) => {
+                                          setReplyTo(quoteLine(text));
+                                          composerRef.current?.focus();
+                                      }
+                                    : undefined
+                            }
                             message={message}
                             seen={message.id === lastSeenId}
                             onRetry={matched ? () => chat.retry(message) : undefined}
@@ -275,14 +298,28 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
                                     key={choice.labelKey}
                                     type="button"
                                     aria-label={t(choice.labelKey)}
-                                    onClick={() =>
-                                        setDraft((value) => (value + choice.emoji).slice(0, MAX_MESSAGE_LENGTH))
-                                    }
+                                    onClick={() => setDraft((value) => (value + choice.emoji).slice(0, maxDraft))}
                                     className="icon-btn text-xl"
                                 >
                                     {choice.emoji}
                                 </button>
                             ))}
+                        </div>
+                    )}
+                    {replyTo !== null && (
+                        <div className="mb-2 flex items-center gap-2 border-s-4 border-brand ps-3">
+                            <p className="min-w-0 flex-1 truncate text-sm text-muted">
+                                <span className="sr-only">{t('reply.to')}: </span>
+                                {replyTo}
+                            </p>
+                            <button
+                                type="button"
+                                onClick={() => setReplyTo(null)}
+                                aria-label={t('reply.cancel')}
+                                className="icon-btn"
+                            >
+                                <Icon name="close" className="h-4 w-4" />
+                            </button>
                         </div>
                     )}
                     <div className="flex items-end gap-2">
@@ -299,7 +336,7 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
                             ref={composerRef}
                             rows={1}
                             enterKeyHint="send"
-                            maxLength={MAX_MESSAGE_LENGTH}
+                            maxLength={maxDraft}
                             value={draft}
                             aria-label={t('composer.label')}
                             placeholder={t('composer.placeholder')}
@@ -310,6 +347,10 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
                                 if (event.target.value.trim() !== '') chat.notifyTyping();
                             }}
                             onKeyDown={(event) => {
+                                if (event.key === 'Escape' && replyTo !== null) {
+                                    event.preventDefault();
+                                    setReplyTo(null);
+                                }
                                 if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                                     event.preventDefault();
                                     submit(draft);
@@ -321,7 +362,7 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
                             // Keeps the phone keyboard open between messages.
                             onPointerDown={(event) => event.preventDefault()}
                             onClick={() => submit(draft)}
-                            disabled={draft.trim() === ''}
+                            disabled={draft.trim() === '' || draft.trim().length > maxDraft}
                             aria-label={t('composer.send')}
                             className="btn-primary mb-0.5 h-11 w-11 rounded-full p-0"
                         >
@@ -330,9 +371,9 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
                     </div>
                     <p className="mt-1.5 hidden justify-between text-xs text-muted sm:flex">
                         <span>{t('chat.escHint')}</span>
-                        {draft.length > MAX_MESSAGE_LENGTH - 200 && (
+                        {draft.length > maxDraft - 200 && (
                             <span className="tabular-nums">
-                                {draft.length}/{MAX_MESSAGE_LENGTH}
+                                {draft.length}/{maxDraft}
                             </span>
                         )}
                     </p>
@@ -399,10 +440,13 @@ interface MessageProps {
     message: ChatMessage;
     seen: boolean;
     onRetry?: () => void;
+    quote: string | null;
+    text: string;
+    onReply?: (text: string) => void;
     t: Props['t'];
 }
 
-function Message({ message, seen, onRetry, t }: MessageProps) {
+function Message({ message, seen, onRetry, quote, text, onReply, t }: MessageProps) {
     if (message.from === 'system') {
         // Stored as an i18n key so a language switch re-translates it.
         return <p className="px-6 py-1 text-center text-sm text-muted">{t(message.body)}</p>;
@@ -420,8 +464,16 @@ function Message({ message, seen, onRetry, t }: MessageProps) {
         <div className={`flex flex-col ${mine ? 'items-end' : 'items-start'}`}>
             <p className={`bubble ${mine ? 'bubble-me' : 'bubble-them'}`}>
                 <span className="sr-only">{t(mine ? 'chat.youSaid' : 'chat.strangerSaid')}</span>
-                {message.body}
+                {quote !== null && (
+                    <span className="mb-1 block border-s-2 border-current ps-2 text-sm opacity-75">{quote}</span>
+                )}
+                {text}
             </p>
+            {onReply && (
+                <button type="button" onClick={() => onReply(text)} className="px-1 py-1 text-xs text-muted underline">
+                    {t('reply.button')}
+                </button>
+            )}
             {message.status === 'failed' ? (
                 <button type="button" onClick={onRetry} disabled={!onRetry} className="px-1 py-1 text-sm text-danger">
                     {t(onRetry ? 'message.retry' : 'message.failed')}

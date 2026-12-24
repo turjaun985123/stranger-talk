@@ -559,3 +559,23 @@ export function clearClientId(): void {
         /* storage blocked: the in-memory id is already forgotten */
     }
 }
+
+const QUOTE_LENGTH = 80;
+
+/** Replies travel as plain text ("> quote", newline, reply), so the server and older clients need no change. */
+export function quoteLine(body: string): string {
+    const flat = Array.from(body.replace(/\s+/g, ' ').trim());
+    return flat.length > QUOTE_LENGTH ? `${flat.slice(0, QUOTE_LENGTH).join('')}…` : flat.join('');
+}
+
+export function withQuote(quote: string | null, body: string): string {
+    return quote === null ? body : `> ${quote}\n${body}`;
+}
+
+/** Only a quote of something really said earlier is shown as one, so nobody can put words in your mouth. */
+export function splitQuote(body: string, earlier: string[]): { quote: string | null; text: string } {
+    const found = /^> ([^\n]+)\n([\s\S]+)$/.exec(body);
+    const [, quote, text] = found ?? [];
+    const real = quote !== undefined && earlier.some((said) => quoteLine(said.replace(/^> [^\n]+\n/, '')) === quote);
+    return real ? { quote, text } : { quote: null, text: body };
+}

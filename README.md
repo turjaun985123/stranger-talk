@@ -41,7 +41,7 @@ choose), installable as a PWA.
   [Privacy model](#privacy-model)).
 - **Live presence** — online/waiting counts per mode, each browser
   counted once, lobby included.
-- **Chat comforts** — typing indicator, seen receipts, not-sent marker
+- **Chat comforts** — quote replies, typing indicator, seen receipts, not-sent marker
   with tap-to-retry, unread count in the tab title, timestamps, emoji
   insert, shared icebreaker prompts, match sound/vibration, 20-second
   reconnect grace when a connection drops.
