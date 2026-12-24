@@ -17,6 +17,9 @@ use tokio::sync::mpsc;
 use super::matching::{JoinRequest, Mode, ShownProfile, ValidationError, Waiting, common_interests, find_match};
 
 const SESSION_IDLE_TTL: Duration = Duration::from_secs(10 * 60);
+/// After End / Next, how long before the same two people may be paired again.
+/// Reported partners are never paired again.
+const REMATCH_COOLDOWN: Duration = Duration::from_secs(10);
 const SEARCH_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_SESSIONS: usize = 5000;
 const SESSIONS_PER_BROWSER: usize = 3;
@@ -144,7 +147,11 @@ struct Session {
     token: String,
     state: State,
     request: Option<JoinRequest>,
-    excluded: HashSet<String>,
+    /// Partners this session reported.
+    reported: HashSet<String>,
+    /// Partners recently left, and when.
+    recent: HashMap<String, Instant>,
+    last_partner: Option<String>,
     joined_seq: u64,
     searching_since: Option<Instant>,
     last_seen: Instant,
@@ -171,6 +178,15 @@ struct Session {
 impl Session {
     fn shown(&self) -> ShownProfile {
         self.request.as_ref().map(|request| request.shown).unwrap_or_default()
+    }
+
+    fn excluded(&self, now: Instant) -> HashSet<String> {
+        let recent = self
+            .recent
+            .iter()
+            .filter(|(_, left)| now.duration_since(**left) < REMATCH_COOLDOWN)
+            .map(|(id, _)| id.clone());
+        self.reported.iter().cloned().chain(recent).collect()
     }
 
     fn interests(&self) -> &[String] {
@@ -271,7 +287,9 @@ impl ChatStore {
                 token: token.clone(),
                 state: State::Idle,
                 request: Some(request),
-                excluded: HashSet::new(),
+                reported: HashSet::new(),
+                recent: HashMap::new(),
+                last_partner: None,
                 joined_seq,
                 searching_since: None,
                 last_seen: Instant::now(),
@@ -408,7 +426,14 @@ impl ChatStore {
             session.state = State::Idle;
             session.searching_since = None;
         }
-        Ok(json!({ "state": "idle" }))
+        // A match can land just before the cancel: report it, so the client
+        // joins the chat instead of leaving the partner alone in it.
+        let state = session.state.clone();
+        let partner = match &state {
+            State::Matched { partner_id } => partner_json_for(&inner, id, partner_id),
+            _ => None,
+        };
+        Ok(json!({ "state": state_name(&state), "partner": partner }))
     }
 
     pub fn message(&self, id: &str, token: &str, body: String, message_id: Option<u64>) -> Result<Value, ChatError> {
@@ -576,6 +601,11 @@ impl ChatStore {
         end_room(&mut inner, id, "left");
         // Each partner can be reported once, so the counts cannot be padded.
         let target = inner.sessions.get_mut(id).and_then(|session| {
+            if session.reportable.is_some()
+                && let Some(partner) = session.last_partner.clone()
+            {
+                session.reported.insert(partner);
+            }
             let reporter = session.client;
             session.reportable.take().map(|reported| (reporter, reported))
         });
@@ -844,7 +874,7 @@ fn attempt_match(inner: &mut Inner, id: &str, waited: Duration) -> Option<Value>
         request,
         joined_seq: me.joined_seq,
         waited,
-        excluded: me.excluded.clone(),
+        excluded: me.excluded(Instant::now()),
     };
     let now = Instant::now();
     let waiting: Vec<Waiting> = inner
@@ -860,7 +890,7 @@ fn attempt_match(inner: &mut Inner, id: &str, waited: Duration) -> Option<Value>
                 waited: session
                     .searching_since
                     .map_or(Duration::ZERO, |since| now.duration_since(since)),
-                excluded: session.excluded.clone(),
+                excluded: session.excluded(now),
             })
         })
         .collect();
@@ -907,7 +937,8 @@ fn end_room(inner: &mut Inner, id: &str, reason: &str) {
         me.backlog.clear();
         me.seen_up_to = 0;
         me.last_icebreaker = None;
-        me.excluded.insert(partner_id.clone());
+        me.recent.insert(partner_id.clone(), Instant::now());
+        me.last_partner = Some(partner_id.clone());
     }
     if let Some(partner) = inner.sessions.get_mut(&partner_id) {
         if partner.state
@@ -922,7 +953,8 @@ fn end_room(inner: &mut Inner, id: &str, reason: &str) {
         partner.backlog.clear();
         partner.seen_up_to = 0;
         partner.last_icebreaker = None;
-        partner.excluded.insert(id.to_owned());
+        partner.recent.insert(id.to_owned(), Instant::now());
+        partner.last_partner = Some(id.to_owned());
         partner.send(json!({ "type": "partner_left", "reason": reason }));
     }
 }
@@ -1551,5 +1583,50 @@ mod tests {
             json!({ "online": 2, "waiting": 0 })
         );
         assert_eq!(third["counts"]["modes"]["world"], json!({ "online": 1, "waiting": 1 }));
+    }
+
+    #[test]
+    fn two_people_alone_can_rematch_after_the_cooldown_unless_reported() {
+        let mut inner = Inner::default();
+        let store = ChatStore::new();
+        let request = crate::chat::matching::validate_join(
+            true,
+            Mode::World,
+            crate::chat::matching::StartStyle::Random,
+            ShownProfile::default(),
+            Default::default(),
+            &[],
+        )
+        .expect("valid join");
+        let join = |client| {
+            let value = store.join(request.clone(), Some(client)).expect("join");
+            let field = |key: &str| value[key].as_str().expect("string").to_owned();
+            (field("session_id"), field("token"))
+        };
+        let (a, b) = (join(1), join(2));
+        store.end(&a.0, &a.1).expect("end");
+        for (id, token) in [&a, &b] {
+            store.search(id, token, request.clone()).expect("search");
+        }
+        assert_eq!(store.poll(&a.0, &a.1).expect("poll")["state"], "searching");
+        std::mem::swap(&mut inner, &mut *store.lock());
+        for session in inner.sessions.values_mut() {
+            for left in session.recent.values_mut() {
+                *left -= REMATCH_COOLDOWN;
+            }
+        }
+        std::mem::swap(&mut inner, &mut *store.lock());
+        assert!(store.cancel_search(&b.0, "wrong").is_err());
+        assert_eq!(store.poll(&a.0, &a.1).expect("poll")["state"], "matched");
+        assert_eq!(store.cancel_search(&b.0, &b.1).expect("cancel")["state"], "matched");
+        store.report(&a.0, &a.1, None).expect("report");
+        for (id, token) in [&a, &b] {
+            store.search(id, token, request.clone()).expect("search");
+        }
+        assert!(
+            store.lock().sessions[&a.0]
+                .excluded(Instant::now() + REMATCH_COOLDOWN)
+                .contains(&b.0)
+        );
     }
 }

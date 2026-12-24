@@ -164,6 +164,15 @@ export default function Home({ appName }: Props) {
             .join(', ') || t(profile?.visibility === 'public' ? 'filters.anyone' : 'prefs.anyone');
     const modeCounts = counts?.modes?.[settings.mode] ?? counts;
     const banner = error ?? notice;
+    const otherMode = MODES.find((mode) => mode !== settings.mode)!;
+    // `waiting` includes this searcher.
+    const othersWaiting = Math.max(0, (counts?.modes?.[settings.mode].waiting ?? 1) - 1);
+    const waitingElsewhere = counts?.modes?.[otherMode].waiting ?? 0;
+
+    const switchPool = () => {
+        chooseMode(otherMode);
+        void chat.restart(buildJoinBody(otherMode, prefs));
+    };
 
     return (
         <>
@@ -251,6 +260,27 @@ export default function Home({ appName }: Props) {
                                         {t('searching.short', { mode: t(`mode.${settings.mode}`) })}
                                     </h2>
                                     <p className="mt-1 text-muted tabular-nums">{formatElapsed(searchElapsed)}</p>
+                                    <div className="mt-4 rounded-2xl border border-line bg-surface px-4 py-3 text-start">
+                                        <p>
+                                            {othersWaiting > 0
+                                                ? t('searching.others', { count: othersWaiting })
+                                                : t('searching.alone')}
+                                        </p>
+                                        <p className="mt-1 text-sm text-muted">{summary}</p>
+                                    </div>
+                                    {othersWaiting === 0 && waitingElsewhere > 0 && (
+                                        <button
+                                            type="button"
+                                            onClick={switchPool}
+                                            disabled={busyAction !== null}
+                                            className="btn-primary mt-3 w-full py-3"
+                                        >
+                                            {t('searching.switch', {
+                                                mode: t(`mode.${otherMode}`),
+                                                count: waitingElsewhere,
+                                            })}
+                                        </button>
+                                    )}
                                     {searchElapsed >= RELAX_AFTER_SECONDS &&
                                         (narrowedAge || filters.gender !== null) && (
                                             <div className="mt-6 space-y-2">

@@ -244,7 +244,13 @@ pub async fn counts(store: Inject<ChatStore>) -> laravel::Result<Json<Value>> {
 }
 
 pub async fn stats(store: Inject<ChatStore>) -> laravel::Result<Json<Value>> {
-    Ok(Json(store.stats()))
+    let mut stats = store.stats();
+    // Moderation figures would tell an abuser whether reports are landing.
+    if let Some(public) = stats.as_object_mut() {
+        public.remove("reports");
+        public.remove("blocked_browsers");
+    }
+    Ok(Json(stats))
 }
 
 pub async fn presence(store: Inject<ChatStore>, Valid(input): Valid<PresenceInput>) -> laravel::Result<Json<Value>> {

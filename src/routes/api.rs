@@ -11,7 +11,7 @@ pub fn routes(route: &mut Router) {
     // to a small JSON body; there are no uploads in v1.
     route
         .post("/chat/sessions", chat::join)
-        .middleware(Throttle::per_minute(20).bucket("chat-join"))
+        .middleware(Throttle::per_minute(60).bucket("chat-join"))
         .middleware(LimitBody::bytes(8192));
     route
         .get("/chat/sessions/{id}/events", chat::events)
@@ -21,11 +21,11 @@ pub fn routes(route: &mut Router) {
         .middleware(Throttle::per_minute(30).bucket("chat-stats"));
     route
         .post("/chat/sessions/{id}/search", chat::search)
-        .middleware(Throttle::per_minute(20).bucket("chat-search"))
+        .middleware(Throttle::per_minute(120).bucket("chat-search"))
         .middleware(LimitBody::bytes(8192));
     route
         .post("/chat/sessions/{id}/poll", chat::poll)
-        .middleware(Throttle::per_minute(60).bucket("chat-poll"))
+        .middleware(Throttle::per_minute(600).bucket("chat-poll"))
         .middleware(LimitBody::bytes(1024));
     route
         .get("/chat/counts", chat::counts)
@@ -41,7 +41,7 @@ pub fn routes(route: &mut Router) {
         .middleware(LimitBody::bytes(1024));
     route
         .post("/chat/sessions/{id}/messages", chat::message)
-        .middleware(Throttle::per_minute(90).bucket("chat-messages"))
+        .middleware(Throttle::per_minute(600).bucket("chat-messages"))
         .middleware(LimitBody::bytes(8192));
     route
         .post("/chat/sessions/{id}/seen", chat::seen)
@@ -57,7 +57,7 @@ pub fn routes(route: &mut Router) {
         .middleware(LimitBody::bytes(1024));
     route
         .post("/chat/sessions/{id}/next", chat::next)
-        .middleware(Throttle::per_minute(30).bucket("chat-next"))
+        .middleware(Throttle::per_minute(120).bucket("chat-next"))
         .middleware(LimitBody::bytes(1024));
     route
         .post("/chat/sessions/{id}/report", chat::report)

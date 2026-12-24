@@ -88,6 +88,9 @@ const en: Record<string, string> = {
     'lobby.headline': 'Talk to someone new.',
     'lobby.body': 'One tap and you are chatting. No name, no sign-up, and nothing is saved on our server.',
 
+    'searching.alone': 'Nobody else is waiting here yet. Keep this tab open.',
+    'searching.others': '{count} others waiting. Filters on either side may rule a match out.',
+    'searching.switch': 'Switch to {mode} ({count} waiting)',
     'searching.relaxTitle': 'Taking a while? You could widen your filters:',
     'searching.relaxAge': 'Widen age to 18–99',
     'searching.relaxGender': 'Anyone for gender',
@@ -289,6 +292,9 @@ const bn: Record<string, string> = {
     'lobby.headline': 'নতুন কারো সাথে কথা বলুন।',
     'lobby.body': 'এক চাপেই চ্যাট শুরু। নাম বা সাইন-আপ লাগে না, আমাদের সার্ভারে কিছু জমা থাকে না।',
 
+    'searching.alone': 'এখানে এখনও আর কেউ অপেক্ষা করছে না। ট্যাবটি খোলা রাখুন।',
+    'searching.others': 'আরও {count} জন অপেক্ষায়। যে কোনো পক্ষের ফিল্টারে ম্যাচ আটকে যেতে পারে।',
+    'searching.switch': '{mode}-এ যান ({count} জন অপেক্ষায়)',
     'searching.relaxTitle': 'সময় লাগছে? ফিল্টার কিছুটা শিথিল করতে পারেন:',
     'searching.relaxAge': 'বয়স 18–99 পর্যন্ত বাড়ান',
     'searching.relaxGender': 'লিঙ্গের ক্ষেত্রে যে কেউ',
