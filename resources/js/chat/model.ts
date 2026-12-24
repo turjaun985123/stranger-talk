@@ -527,7 +527,10 @@ export function buildJoinBody(mode: Mode, { profile, filters, interests }: Prefs
 const CLIENT_ID_KEY = 'strangertalk.client';
 let memoryClientId: string | null = null;
 
-/** A random id for this browser. Not cleared with the preferences, or a block would be too. */
+/**
+ * A random id for this browser. Resetting preferences keeps it, or a block
+ * would reset too; "Clear all my browser data" removes it (clearClientId).
+ */
 export function clientId(): string {
     try {
         const stored = window.localStorage.getItem(CLIENT_ID_KEY);
@@ -545,4 +548,14 @@ export function clientId(): string {
         /* kept in memory only */
     }
     return memoryClientId;
+}
+
+/** Forget this browser's id; the next clientId() call mints a fresh one. */
+export function clearClientId(): void {
+    memoryClientId = null;
+    try {
+        window.localStorage.removeItem(CLIENT_ID_KEY);
+    } catch {
+        /* storage blocked: the in-memory id is already forgotten */
+    }
 }

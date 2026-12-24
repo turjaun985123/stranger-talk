@@ -78,7 +78,7 @@ const en: Record<string, string> = {
     'settings.alertsHint': 'A short beep and vibration when a stranger connects.',
     'settings.clearAll': 'Clear all my browser data',
     'settings.clearAllHint':
-        'Removes your saved profile, filters, interests, mode, settings, and the 18+ confirmation from this browser.',
+        'Removes your saved profile, filters, interests, mode, settings, the 18+ confirmation, and the anonymous browser id from this browser.',
     'settings.clearYes': 'Yes, clear it all',
     'notice.allCleared': 'All StrangerTalk data in this browser has been cleared.',
 
@@ -269,7 +269,8 @@ const bn: Record<string, string> = {
     'settings.alerts': 'ম্যাচ হলে শব্দ ও কম্পন',
     'settings.alertsHint': 'অপরিচিত কেউ যুক্ত হলে ছোট্ট একটি শব্দ ও কম্পন হবে।',
     'settings.clearAll': 'আমার সব ব্রাউজার ডেটা মুছুন',
-    'settings.clearAllHint': 'এই ব্রাউজার থেকে আপনার সংরক্ষিত প্রোফাইল, ফিল্টার, আগ্রহ, মোড, সেটিংস এবং 18+ নিশ্চিতকরণ মুছে ফেলবে।',
+    'settings.clearAllHint':
+        'এই ব্রাউজার থেকে আপনার সংরক্ষিত প্রোফাইল, ফিল্টার, আগ্রহ, মোড, সেটিংস, 18+ নিশ্চিতকরণ এবং বেনামি ব্রাউজার আইডি মুছে ফেলবে।',
     'settings.clearYes': 'হ্যাঁ, সব মুছুন',
     'notice.allCleared': 'এই ব্রাউজারে StrangerTalk-এর সব ডেটা মুছে ফেলা হয়েছে।',
 

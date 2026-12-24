@@ -67,8 +67,9 @@ verification in this project. GitHub Actions CI is the only judge.
   different browsers within an hour stop the reported browser from
   starting new chats for 30 minutes. Each browser keeps a random id in
   local storage; the server holds only a salted hash of it, in memory.
-  IP addresses are not used for blocking. A private window or clearing
-  site data gives a new id, so this deters rather than prevents.
+  IP addresses are not used for blocking. Clearing all browser data in
+  Settings, clearing site data, or a private window gives a new id, so
+  this deters rather than prevents.
 - Your partner sees shown gender/age as chips (exact age, an age range,
   or "Not shared") and only the interests you have **in common** — never
   your full tag list.
