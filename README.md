@@ -1,32 +1,82 @@
+<div align="center">
+
+<img src="public/icon.svg" alt="StrangerTalk logo" width="112" height="112">
+
 # StrangerTalk
 
-Anonymous text chat with a stranger. **No login, no register, no account.**
-Pick **World** or **Bangladesh** (separate pools) and tap start. Everything
-else is optional and lives under **Preferences**: who you want to meet
-(gender, age range), interests, and your own gender/age, which stay in the
-browser unless you switch on *Show this to strangers*. Adults only (18+):
-the first start button is the confirmation. English and Bangla UI, light and
-dark themes (follows the device until you choose).
+**Anonymous text chat with a stranger — no login, no register, no account, no database.**
 
-> **Status:** Waves 1–2 are on `main` (Wave 2 merged via PR #2, main CI
-> run 51344008875 green, 47 tests passed). Wave 3 (World/Bangladesh modes
-> + one-page Skip/Save → Public/Private → Random/Filter flow) lives on the
-> `wave-3-modes-flow` branch and is **unverified until its own CI is
-> green**; merging it to `main` is the owner's gate. A real two-browser
-> chat and the design verdict remain human checks either way.
+[![CI](https://github.com/turjaun985123/stranger-talk/actions/workflows/ci.yml/badge.svg)](https://github.com/turjaun985123/stranger-talk/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/turjaun985123/stranger-talk)](https://github.com/turjaun985123/stranger-talk/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE.md)
+[![Laravel Rust](https://img.shields.io/badge/Laravel_Rust-0.5.0-red.svg)](https://crates.io/crates/laravel-rust)
+[![Rust](https://img.shields.io/badge/Rust-1.100.1-orange.svg)](rust-toolchain.toml)
 
-## Versions
+[**Live demo**](https://enhanced-mutt-gratefully.ngrok-free.app) ·
+[**Download v0.1.1**](https://github.com/turjaun985123/stranger-talk/releases/tag/v0.1.1) ·
+[Privacy model](#privacy-model) · [Matching rules](#matching-rules) · [Safety](#safety)
 
-| Piece | Pin | Evidence |
-| --- | --- | --- |
-| Laravel for Rust (`laravel-rust` crate) | `=0.5.0` | crates.io API checked 2026-12-23: `max_stable_version` / `newest_version` = `0.5.0` (released 2026-12-22). This is the official Laravel Rust framework (Axum + Tokio), not Laravel PHP. |
-| Rust | `1.100.1` (`rust-toolchain.toml`, CI) | `static.rust-lang.org` stable channel checked 2026-12-23: `1.100.1`. |
-| Frontend | React 19, Inertia v3, Tailwind v4, TypeScript 5.9, Vite Plus | Scaffold `package.json` from `laravel new --rust`. |
+</div>
 
-Scaffolded with the official Laravel CLI (`laravel new --rust`, CLI 0.5.1;
-0.5.5 was announced during scaffolding). The installer's npm install ran;
-its later build step was stopped — no local build, lint, or test is used for
-verification in this project. GitHub Actions CI is the only judge.
+Pick **World** or **Bangladesh** (separate, hard-partitioned pools) and tap
+start — you are matched with a stranger for a one-to-one text chat.
+Everything else is optional and lives under **Preferences**: who you want
+to meet (gender, age range), shared interests, and your own gender/age,
+which stay in your browser unless you switch on *Show this to strangers*.
+Adults only (18+): the first start button is the confirmation. English
+and Bangla UI, light and dark themes (follows your device until you
+choose), installable as a PWA.
+
+## Features
+
+- **One-tap start** — no sign-up, no profile required; preferences are a
+  sheet you can ignore entirely.
+- **World / Bangladesh pools** — self-selected, hard-partitioned, never
+  inferred from your IP or location.
+- **Mutual matching** — gender and age-range filters, shared-interest
+  preference, longest-waiting first, no self-matching, no re-pairing with
+  someone you ended or reported.
+- **Privacy by construction** — hidden fields are never sent to the
+  server; there is no database and no chat log (see
+  [Privacy model](#privacy-model)).
+- **Live presence** — online/waiting counts per mode, each browser
+  counted once, lobby included.
+- **Chat comforts** — typing indicator, seen receipts, not-sent marker
+  with tap-to-retry, unread count in the tab title, timestamps, emoji
+  insert, shared icebreaker prompts, match sound/vibration, 20-second
+  reconnect grace when a connection drops.
+- **Safety built in** — 18+ gate, report with reason categories,
+  repeat-offender blocking (3 reports from different browsers within an
+  hour blocks for 30 minutes), rate limits, inert links, a pre-send
+  warning for personal information.
+- **English + Bangla** UI with live language switching, dark/light
+  themes, full-screen mobile chat, PWA install with an offline screen.
+
+## Quick start (release binary)
+
+The UI is embedded in the binary: **one file plus `run.sh` is the whole
+site**. No database, login, or registration is needed. Download
+`stranger-talk-v0.1.1-linux-x86_64` and `run.sh` from the
+[latest release](https://github.com/turjaun985123/stranger-talk/releases)
+into one folder, then:
+
+```sh
+mv stranger-talk-v0.1.1-linux-x86_64 stranger-talk
+chmod +x stranger-talk run.sh
+./run.sh
+```
+
+Open <http://localhost:10000>. `run.sh` creates `.env` with production
+defaults and a generated `APP_KEY` on first run (never printed), then
+starts the binary on port **10000**. Override with `PORT=8080 ./run.sh`
+(and `HOST=127.0.0.1` to bind locally only). Verify downloads against
+`sha256sums.txt` in the release. The tarball asset carries the same
+binary, `run.sh`, and this README. Files in a `public/` +
+`resources/views/` bundle beside the binary, as in the hosted
+deployment, take precedence over the embedded copies.
+
+> The release binary targets **Linux x86_64**. For public hosting, run
+> one process behind an HTTPS reverse proxy.
 
 ## Privacy model
 
@@ -128,16 +178,38 @@ verification in this project. GitHub Actions CI is the only judge.
 - Shared icebreaker prompts are curated and never ask for personal
   information; either side can request one, with a 20-second cooldown.
 
+## Configuration
+
+`run.sh` writes a production `.env` on first run. The settings that
+matter:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PORT` / `HOST` (run.sh) | `10000` / `0.0.0.0` | Where the release binary listens |
+| `SERVER_PORT` / `SERVER_HOST` | `8000` / `127.0.0.1` | Framework listen address when run directly |
+| `APP_URL` | `http://localhost:10000` via run.sh | Public URL; trusted-host checks expect this host |
+| `APP_KEY` | generated on first run | Session/cookie encryption key; never commit or print it |
+| `APP_ENV` / `APP_DEBUG` | `production` / `false` via run.sh | Keep debug off in production |
+| `SESSION_DRIVER` / `CACHE_STORE` / `QUEUE_CONNECTION` | `cookie` / `memory` / `sync` | In-process only — there is no database to configure |
+
 ## Architecture
+
+Built on the official **Laravel Rust** framework (`laravel-rust` 0.5.0,
+Axum + Tokio — not Laravel PHP) with Rust 1.100.1, React 19, Inertia v3,
+Tailwind v4, and TypeScript.
 
 - `src/chat/matching.rs` — pure matching/validation logic, unit-tested
   (mutual filters, hidden-vs-specific, 18/99 boundaries, inverted range,
   longest-waiting, exclusion, self-match, message bounds).
 - `src/chat/store.rs` — ephemeral in-memory sessions/rooms, event fan-out,
-  disconnect/timeout cleanup, per-session message rate limiting.
+  disconnect/timeout cleanup, per-session message rate limiting, presence
+  counting, report blocking.
 - `src/http/handlers/chat.rs` — guest JSON API under `/api/chat/...`.
   A session is an unguessable id plus a secret token returned once at
   join; there are no accounts or cookies identifying a person.
+- `src/embedded.rs` + `build.rs` — the built UI embedded in the binary
+  for the single-file release; a disk bundle beside the binary wins when
+  present.
 - `resources/js/pages/Home.tsx` — the lobby; `resources/js/chat/` — chat
   screen, preferences sheet, session hook and browser storage;
   `resources/js/i18n.ts` — EN/BN UI dictionary (chat messages are never
@@ -163,30 +235,16 @@ future voice/video upgrade (WebRTC signaling over the same session) does
 not require reworking matching.
 
 Known v1 limits: single server process holds all state (no horizontal
-scaling yet); a dropped SSE connection ends the current chat (the
-session and its exclusions survive briefly for reconnect); the events
-URL carries the session token as a query parameter because `EventSource`
-cannot set headers — serve over HTTPS and keep access logs private.
+scaling yet); the events URL carries the session token as a query
+parameter because `EventSource` cannot set headers — serve over HTTPS
+and keep access logs private.
 
-## Release download (Linux x86_64)
+## Development
 
-Download `stranger-talk-v0.1.0-linux-x86_64.tar.gz` from the GitHub
-release, then:
-
-```sh
-tar -xzf stranger-talk-v0.1.0-linux-x86_64.tar.gz
-cd stranger-talk
-./run.sh
-```
-
-Open <http://localhost:10000>. `run.sh` creates `.env` with production
-defaults and a generated `APP_KEY` on first run (never printed), then
-starts the binary on port **10000**. Override with `PORT=8080 ./run.sh`
-(and `HOST=127.0.0.1` to bind locally only). No database, login, or
-registration is needed. Verify downloads against `sha256sums.txt` in
-the release.
-
-## Running it later
+Verification is **CI-only**: GitHub Actions
+([`ci.yml`](.github/workflows/ci.yml)) runs Rust fmt/clippy/tests and
+frontend typecheck/lint/build on every push and pull request; a green run
+on the exact commit is the proof, not a local build.
 
 ```sh
 cp .env.example .env   # set APP_KEY to a generated key; never commit .env
@@ -195,44 +253,36 @@ cargo run --release
 ```
 
 No database setup, migrations, queue worker, or Reverb server is needed.
-Deploy as one process behind HTTPS. `APP_DEBUG=false` in production.
+Deploy as one process behind HTTPS, with `APP_DEBUG=false` in production.
+See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 
-## Hosting (CI-built artifact)
+### Hosting (CI-built artifact)
 
 Hosting never uses a local build. The `Host artifact` GitHub Actions
-workflow (`.github/workflows/host-artifact.yml`, on push to `main` and
-manual dispatch) builds the frontend and the release binary on Rust
-1.100.1 and uploads `stranger-talk-<sha>.tar.gz` (+ `.sha256`) containing
-exactly what the framework deployment guide requires beside the binary:
-`stranger-talk`, `public/` (including `public/build/`), `resources/views/`,
-`storage/`, `.env.example`, and a `BUILD_INFO` with the commit and run id.
-
-To host a bundle: unpack it outside the checkout, create `.env` from
-`.env.example` with `APP_ENV=production`, `APP_DEBUG=false`,
-`APP_URL=https://<your-domain>`, and an `APP_KEY` from
-`./stranger-talk key:generate --show` (never commit `.env` or print the
-key). The binary listens on `127.0.0.1:8000` by default
-(`SERVER_HOST`/`SERVER_PORT` override); run it from the bundle directory
-under a process manager, behind HTTPS. Current live hosting runs this
-bundle on the owner's VM behind an ngrok static domain forwarding port
-8000, supervised with a `recover.sh` in the host directory
-(`~/workspace/stranger-talk-host/`, outside this repo) that restarts the
-app and tunnel. Secrets (APP_KEY, ngrok token) live only in that host
-directory, never in this repo.
+workflow ([`host-artifact.yml`](.github/workflows/host-artifact.yml), on
+push to `main` and manual dispatch) builds the frontend and the release
+binary on Rust 1.100.1 and uploads `stranger-talk-<sha>.tar.gz`
+(+ `.sha256`) containing the binary, `run.sh`, `public/` (including
+`public/build/`), `resources/views/`, `storage/`, `.env.example`, and a
+`BUILD_INFO` with the commit and run id. To host a bundle: unpack it
+outside the checkout, create `.env` from `.env.example` with
+`APP_ENV=production`, `APP_DEBUG=false`, `APP_URL=https://<your-domain>`,
+and an `APP_KEY` from `./stranger-talk key:generate --show` (never commit
+`.env` or print the key), then run it from the bundle directory under a
+process manager, behind HTTPS.
 
 ## Roadmap
 
-1. Wave 1 (on `main`, CI green run 51340754366): text chat, optional
-   browser-only profile, gender/age filters, next/end/report.
-2. Wave 2 (merged to `main` via PR #2, main CI green run 51344008875):
-   interests matching with 15s fallback, live counts, searching timer +
-   relax suggestions, icebreakers, emoji/timestamps/match alerts, age
-   display exact/range/hidden, dark/light theme, EN/BN UI, clear-all
-   browser data, personal-info send warning, report reasons, logo/PWA/SEO.
-3. Wave 3 (merged to `main` via PR #3): World/Bangladesh mode pools,
-   one-page Skip/Save → Public/Private → Random/Filter start flow,
-   per-mode counts.
-4. Hosting: CI-built artifact bundle behind the owner's ngrok static
-   domain (see Hosting above).
-5. Later, on the owner's word: voice/video chat (WebRTC), then scaling
-   state beyond one process if real usage demands it.
+- [x] Anonymous text chat: World/Bangladesh pools, mutual gender/age
+  matching, interests, EN/BN UI, PWA
+- [x] Safety: 18+ gate, report reasons, repeat-offender blocking,
+  personal-info warning, rate limits
+- [x] Single-file release: embedded UI, `run.sh` on port 10000, no
+  database
+- [ ] Voice/video chat (WebRTC) — text first was the owner's ruling;
+  media comes later
+- [ ] Scaling state beyond one process, if real usage demands it
+
+## License
+
+[MIT](LICENSE.md).
