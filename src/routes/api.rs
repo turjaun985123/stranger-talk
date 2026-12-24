@@ -13,7 +13,12 @@ pub fn routes(route: &mut Router) {
         .post("/chat/sessions", chat::join)
         .middleware(Throttle::per_minute(20).bucket("chat-join"))
         .middleware(LimitBody::bytes(8192));
-    route.get("/chat/sessions/{id}/events", chat::events);
+    route
+        .get("/chat/sessions/{id}/events", chat::events)
+        .middleware(Throttle::per_minute(120).bucket("chat-events"));
+    route
+        .get("/chat/stats", chat::stats)
+        .middleware(Throttle::per_minute(30).bucket("chat-stats"));
     route
         .post("/chat/sessions/{id}/search", chat::search)
         .middleware(Throttle::per_minute(20).bucket("chat-search"))

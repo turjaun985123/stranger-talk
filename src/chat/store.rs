@@ -18,6 +18,15 @@ use super::matching::{JoinRequest, Mode, ShownProfile, ValidationError, Waiting,
 
 const SESSION_IDLE_TTL: Duration = Duration::from_secs(10 * 60);
 const SEARCH_TTL: Duration = Duration::from_secs(10 * 60);
+const MAX_SESSIONS: usize = 5000;
+const SESSIONS_PER_BROWSER: usize = 3;
+const BURST_LIMIT: usize = 8;
+const BURST_WINDOW: Duration = Duration::from_secs(5);
+const REPEAT_LIMIT: u32 = 3;
+const SKIP_LIMIT: usize = 10;
+const SKIP_WINDOW: Duration = Duration::from_secs(30);
+const MAX_BLOCK: Duration = Duration::from_secs(24 * 60 * 60);
+const STRIKE_MEMORY: Duration = Duration::from_secs(48 * 60 * 60);
 const MESSAGE_LIMIT: usize = 30;
 const MESSAGE_WINDOW: Duration = Duration::from_secs(60);
 const TYPING_INTERVAL: Duration = Duration::from_millis(1500);
@@ -66,6 +75,7 @@ pub enum ChatError {
     Blocked,
     Conflict(&'static str),
     TooManyRequests(&'static str),
+    Busy,
     Validation(ValidationError),
 }
 
@@ -77,6 +87,7 @@ impl ChatError {
             ChatError::Conflict(_) => 409,
             ChatError::TooManyRequests(_) => 429,
             ChatError::Validation(_) => 422,
+            ChatError::Busy => 503,
         }
     }
 
@@ -86,6 +97,7 @@ impl ChatError {
             ChatError::Blocked => "You were reported several times. Try again later.".to_owned(),
             ChatError::Conflict(message) | ChatError::TooManyRequests(message) => (*message).to_owned(),
             ChatError::Validation(error) => error.to_string(),
+            ChatError::Busy => "The server is full. Try again shortly.".to_owned(),
         }
     }
 }
@@ -146,6 +158,9 @@ struct Session {
     /// The last partner's network, so they can still be reported after leaving.
     reportable: Option<Option<ClientKey>>,
     message_times: VecDeque<Instant>,
+    skip_times: VecDeque<Instant>,
+    /// Hash and id of the last message, and how often it repeated in a row.
+    last_message: Option<(u64, Option<u64>, u32)>,
     last_typing: Option<Instant>,
     last_icebreaker: Option<Instant>,
 }
@@ -191,6 +206,10 @@ struct Inner {
     /// Recent reports against a browser: who reported it, and when.
     reports: HashMap<ClientKey, Vec<(ClientKey, Instant)>>,
     blocked: HashMap<ClientKey, Instant>,
+    /// Earlier blocks per browser, so repeat offenders wait longer.
+    strikes: HashMap<ClientKey, (u32, Instant)>,
+    matches_total: u64,
+    messages_total: u64,
 }
 
 impl Inner {
@@ -204,6 +223,7 @@ impl Inner {
 pub struct ChatStore {
     inner: Mutex<Inner>,
     salt: RandomState,
+    started: Instant,
 }
 
 impl Default for ChatStore {
@@ -217,6 +237,7 @@ impl ChatStore {
         Self {
             inner: Mutex::new(Inner::default()),
             salt: RandomState::new(),
+            started: Instant::now(),
         }
     }
 
@@ -226,6 +247,15 @@ impl ChatStore {
         sweep(&mut inner);
         if inner.is_blocked(client) {
             return Err(ChatError::Blocked);
+        }
+        if inner.sessions.len() >= MAX_SESSIONS {
+            return Err(ChatError::Busy);
+        }
+        let open = inner.sessions.values().filter(|session| {
+            client.is_some() && session.client == client && (session.connected || session.state != State::Idle)
+        });
+        if open.count() >= SESSIONS_PER_BROWSER {
+            return Err(ChatError::TooManyRequests("Too many open chats in this browser."));
         }
         inner.next_seq += 1;
         let joined_seq = inner.next_seq;
@@ -249,6 +279,8 @@ impl ChatStore {
                 away_since: None,
                 reportable: None,
                 message_times: VecDeque::new(),
+                skip_times: VecDeque::new(),
+                last_message: None,
                 last_typing: None,
                 last_icebreaker: None,
             },
@@ -331,6 +363,19 @@ impl ChatStore {
 
     /// Aggregate presence only: how many people are here and how many are
     /// waiting for a partner. No session or profile data.
+    /// Bare totals for monitoring: nothing about any person or chat.
+    pub fn stats(&self) -> Value {
+        let mut inner = self.lock();
+        sweep(&mut inner);
+        json!({
+            "uptime_seconds": self.started.elapsed().as_secs(),
+            "sessions": inner.sessions.len(),
+            "capacity": MAX_SESSIONS,
+            "matches_total": inner.matches_total,
+            "messages_total": inner.messages_total,
+        })
+    }
+
     pub fn counts(&self) -> Value {
         let mut inner = self.lock();
         sweep(&mut inner);
@@ -366,9 +411,30 @@ impl ChatStore {
             if session.message_times.len() >= MESSAGE_LIMIT {
                 return Err(ChatError::TooManyRequests("Too many messages. Slow down a little."));
             }
+            let recent = session
+                .message_times
+                .iter()
+                .filter(|sent| now.duration_since(**sent) < BURST_WINDOW);
+            if recent.count() >= BURST_LIMIT {
+                return Err(ChatError::TooManyRequests("Too many messages. Slow down a little."));
+            }
+            let mut hasher = std::hash::DefaultHasher::new();
+            std::hash::Hash::hash(&body, &mut hasher);
+            let hash = std::hash::Hasher::finish(&hasher);
+            let repeats = match session.last_message {
+                // A retry of the same message is not a repeat.
+                Some((last, id, count)) if last == hash && id.is_some() && id == message_id => count,
+                Some((last, _, count)) if last == hash => count + 1,
+                _ => 1,
+            };
+            if repeats > REPEAT_LIMIT {
+                return Err(ChatError::TooManyRequests("Please don't repeat the same message."));
+            }
+            session.last_message = Some((hash, message_id, repeats));
             session.message_times.push_back(now);
             partner_id
         };
+        inner.messages_total += 1;
         if let Some(partner) = inner.sessions.get_mut(&partner_id) {
             partner.deliver(json!({ "type": "message", "body": body, "id": message_id }));
         }
@@ -454,6 +520,15 @@ impl ChatStore {
     pub fn next(&self, id: &str, token: &str) -> Result<Value, ChatError> {
         let mut inner = self.lock();
         sweep(&mut inner);
+        {
+            let session = authorize(&mut inner, id, token)?;
+            let now = Instant::now();
+            session.skip_times.retain(|at| now.duration_since(*at) < SKIP_WINDOW);
+            if session.skip_times.len() >= SKIP_LIMIT {
+                return Err(ChatError::TooManyRequests("You are skipping too fast. Wait a moment."));
+            }
+            session.skip_times.push_back(now);
+        }
         let client = authorize(&mut inner, id, token)?.client;
         if inner.is_blocked(client) {
             return Err(ChatError::Blocked);
@@ -776,6 +851,7 @@ fn attempt_match(inner: &mut Inner, id: &str, waited: Duration) -> Option<Value>
         me.searching_since = None;
         me.last_icebreaker = None;
     }
+    inner.matches_total += 1;
     partner_for_me
 }
 
@@ -826,7 +902,10 @@ fn record_report(inner: &mut Inner, reporter: ClientKey, reported: ClientKey) {
         return;
     }
     inner.reports.remove(&reported);
-    inner.blocked.insert(reported, now + BLOCK_DURATION);
+    let strikes = inner.strikes.get(&reported).map_or(0, |(count, _)| *count);
+    let duration = (BLOCK_DURATION * 2u32.pow(strikes.min(6))).min(MAX_BLOCK);
+    inner.strikes.insert(reported, (strikes + 1, now));
+    inner.blocked.insert(reported, now + duration);
     for session in inner.sessions.values_mut() {
         if session.client == Some(reported) && session.state == State::Searching {
             session.state = State::Idle;
@@ -880,6 +959,9 @@ fn sweep(inner: &mut Inner) {
         .present
         .retain(|_, (seen, _)| now.duration_since(*seen) <= PRESENCE_TTL);
     inner.blocked.retain(|_, until| now < *until);
+    inner
+        .strikes
+        .retain(|_, (_, at)| now.duration_since(*at) <= STRIKE_MEMORY);
     inner.reports.retain(|_, reports| {
         reports.retain(|(_, at)| now.duration_since(*at) <= REPORT_WINDOW);
         !reports.is_empty()
@@ -1081,6 +1163,32 @@ mod tests {
         let event = b_events.try_recv().unwrap();
         assert_eq!(event["type"], "partner_left");
         assert_eq!(event["reason"], "disconnected");
+    }
+
+    #[test]
+    fn spam_is_limited() {
+        let store = ChatStore::new();
+        let ((id, token), _) = matched_pair(&store);
+        for n in 0..3 {
+            assert!(store.message(&id, &token, "same".into(), Some(n)).is_ok());
+        }
+        assert!(store.message(&id, &token, "same".into(), Some(9)).is_err());
+        for n in 10..15 {
+            assert!(store.message(&id, &token, format!("m{n}"), Some(n)).is_ok());
+        }
+        assert!(store.message(&id, &token, "one more".into(), None).is_err());
+        assert_eq!(store.stats()["messages_total"], 8);
+        assert_eq!(store.stats()["matches_total"], 1);
+    }
+
+    #[test]
+    fn one_browser_cannot_flood_the_queue() {
+        let store = ChatStore::new();
+        let client = Some(store.client_key("browser-0123456789"));
+        for _ in 0..SESSIONS_PER_BROWSER {
+            assert!(store.join(request(), client).is_ok());
+        }
+        assert!(store.join(request(), client).is_err());
     }
 
     #[test]

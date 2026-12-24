@@ -204,6 +204,14 @@ sessions are cookies and chat state is RAM-only).
 - Shared icebreaker prompts are curated and never ask for personal
   information; either side can request one, with a 20-second cooldown.
 
+## Server limits
+
+Up to 5,000 sessions, 3 open chats per browser, 8 messages per 5 seconds,
+3 identical messages in a row and 10 skips per 30 seconds. Control and
+direction-override characters are removed from messages, which are kept to
+20 lines. A repeat block doubles each time (up to 24 hours, remembered for
+48). `GET /api/chat/stats` returns uptime and bare totals.
+
 ## Configuration
 
 `run.sh` writes a production `.env` on first run. The settings that

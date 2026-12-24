@@ -243,6 +243,10 @@ pub async fn counts(store: Inject<ChatStore>) -> laravel::Result<Json<Value>> {
     Ok(Json(store.counts()))
 }
 
+pub async fn stats(store: Inject<ChatStore>) -> laravel::Result<Json<Value>> {
+    Ok(Json(store.stats()))
+}
+
 pub async fn presence(store: Inject<ChatStore>, Valid(input): Valid<PresenceInput>) -> laravel::Result<Json<Value>> {
     let mode = if input.mode == "bangladesh" {
         Mode::Bangladesh
