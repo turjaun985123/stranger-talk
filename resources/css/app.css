@@ -135,10 +135,17 @@
     .sheet[open] {
         display: flex;
         flex-direction: column;
-        /* Definite height, not content-based: with only max-height the
-           dialog re-shrink-wraps when a section expands (turning on
-           "Show this to strangers"), halving the scroll area, lifting
-           the footer to mid-sheet and leaving a dead blank area below. */
+        /* Content height up to the cap: short sheets (Settings, Report)
+           hug their content instead of leaving a dead blank lower area. */
+        height: fit-content;
+    }
+
+    /* Sheets with expanding sections (Preferences) keep a definite
+       height: with only max-height the dialog re-shrink-wraps when a
+       section expands (turning on "Show this to strangers"), halving
+       the scroll area, lifting the footer to mid-sheet and leaving a
+       dead blank area below. */
+    .sheet-tall[open] {
         height: min(88dvh, 46rem);
     }
 

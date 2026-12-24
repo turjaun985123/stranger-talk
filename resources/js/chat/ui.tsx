@@ -36,11 +36,14 @@ interface SheetProps {
     closeLabel: string;
     onClose: () => void;
     footer?: ReactNode;
+    /** Definite full height for sheets whose sections expand/collapse
+     *  (Preferences); short sheets size to their content instead. */
+    tall?: boolean;
     children: ReactNode;
 }
 
 /** A bottom sheet on phones and a centred dialog on larger screens. */
-export function Sheet({ open, title, closeLabel, onClose, footer, children }: SheetProps) {
+export function Sheet({ open, title, closeLabel, onClose, footer, tall, children }: SheetProps) {
     const ref = useRef<HTMLDialogElement>(null);
 
     useEffect(() => {
@@ -86,7 +89,7 @@ export function Sheet({ open, title, closeLabel, onClose, footer, children }: Sh
         <dialog
             ref={ref}
             aria-label={title}
-            className="sheet"
+            className={tall ? 'sheet sheet-tall' : 'sheet'}
             onClose={onClose}
             onClick={(event) => {
                 if (event.target === event.currentTarget) onClose();
@@ -98,7 +101,9 @@ export function Sheet({ open, title, closeLabel, onClose, footer, children }: Sh
                     <Icon name="close" />
                 </button>
             </div>
-            <div className="sheet-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-8 scroll-pb-8">
+            <div
+                className={`sheet-scroll min-h-0 overflow-y-auto overscroll-contain px-5 pb-8 scroll-pb-8 ${tall ? 'flex-1' : ''}`}
+            >
                 {children}
             </div>
             {footer && <div className="shrink-0 border-t border-line px-5 pt-3 pb-safe">{footer}</div>}
