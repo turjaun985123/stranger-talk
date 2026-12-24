@@ -52,28 +52,31 @@ choose), installable as a PWA.
 - **English + Bangla** UI with live language switching, dark/light
   themes, full-screen mobile chat, PWA install with an offline screen.
 
-## Quick start (release binary)
+## Quick start (one script)
 
-The UI is embedded in the binary: **one file plus `run.sh` is the whole
-site**. No database, login, or registration is needed. Download
-`stranger-talk-v0.1.1-linux-x86_64` and `run.sh` from the
-[latest release](https://github.com/turjaun985123/stranger-talk/releases)
-into one folder, then:
+The UI is embedded in the binary, and `run.sh` downloads that binary
+itself: **the script alone is the whole install**. No database, login,
+or registration is needed.
 
 ```sh
-mv stranger-talk-v0.1.1-linux-x86_64 stranger-talk
-chmod +x stranger-talk run.sh
+curl -LO https://github.com/turjaun985123/stranger-talk/releases/download/v0.1.1/run.sh
+chmod +x run.sh
 ./run.sh
 ```
 
-Open <http://localhost:10000>. `run.sh` creates `.env` with production
-defaults and a generated `APP_KEY` on first run (never printed), then
-starts the binary on port **10000**. Override with `PORT=8080 ./run.sh`
-(and `HOST=127.0.0.1` to bind locally only). Verify downloads against
-`sha256sums.txt` in the release. The tarball asset carries the same
-binary, `run.sh`, and this README. Files in a `public/` +
-`resources/views/` bundle beside the binary, as in the hosted
-deployment, take precedence over the embedded copies.
+Open <http://localhost:10000>. On first run `run.sh` downloads the
+pinned `stranger-talk-v0.1.1-linux-x86_64` binary from the
+[release](https://github.com/turjaun985123/stranger-talk/releases),
+verifies it against the release `sha256sums.txt` (and refuses to run
+it on a mismatch), creates `.env` with production defaults and a
+generated `APP_KEY` (never printed), then hosts the site on port
+**10000**. Later runs reuse the downloaded binary. Override with
+`PORT=8080 ./run.sh` (and `HOST=127.0.0.1` to bind locally only, or
+`VERSION=vX.Y.Z` to fetch a different release). The tarball asset
+carries the same binary, `run.sh`, and this README for offline use;
+with the binary already beside `run.sh`, nothing is downloaded. Files
+in a `public/` + `resources/views/` bundle beside the binary, as in
+the hosted deployment, take precedence over the embedded copies.
 
 > The release binary targets **Linux x86_64**. For public hosting, run
 > one process behind an HTTPS reverse proxy.
