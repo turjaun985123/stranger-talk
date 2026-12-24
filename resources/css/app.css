@@ -128,6 +128,15 @@
         max-height: min(88dvh, 46rem);
     }
 
+    /* The dialog itself is the flex column (header / scrolling body /
+       footer), so its max-height always shrinks the scroll area instead
+       of clipping the footer when content grows — e.g. turning on
+       "Show this to strangers" adds the exact/range row at the bottom. */
+    .sheet[open] {
+        display: flex;
+        flex-direction: column;
+    }
+
     /* The sheet's one scrollbar: thin and quiet, theme-coloured. */
     .sheet-scroll {
         scrollbar-width: thin;
