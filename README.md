@@ -274,6 +274,27 @@ and an `APP_KEY` from `./stranger-talk key:generate --show` (never commit
 `.env` or print the key), then run it from the bundle directory under a
 process manager, behind HTTPS.
 
+### Releasing (release CI)
+
+Releases are published by CI, never by hand. Bump `version` in
+`Cargo.toml` (and the `VERSION` pin in `run.sh`), merge to `main`, then
+push the matching tag:
+
+```sh
+git tag v0.1.1
+git push origin v0.1.1
+```
+
+The `Release` workflow ([`release.yml`](.github/workflows/release.yml))
+fails loudly if the tag does not match `Cargo.toml`, builds the
+frontend, embeds it in the release binary, packages
+`stranger-talk-<tag>-linux-x86_64`, `run.sh`, the tarball, and
+`sha256sums.txt`, and creates the GitHub release with notes. The
+shipped `run.sh` has its `VERSION` pin rewritten to its own tag, so
+`./run.sh` alone always downloads exactly that release and verifies
+its checksum. A manual `workflow_dispatch` run with a tag input
+re-publishes an existing tag's assets.
+
 ## Roadmap
 
 - [x] Anonymous text chat: World/Bangladesh pools, mutual gender/age
