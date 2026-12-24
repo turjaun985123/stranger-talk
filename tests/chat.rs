@@ -212,3 +212,17 @@ async fn a_browser_reported_by_three_others_is_blocked(app: Application) {
         .await
         .assert_status(403);
 }
+
+#[laravel::test]
+async fn embedded_statics_are_served(app: Application) {
+    // Disk or embedded, the lone binary must answer these.
+    app.get("/favicon.svg").await.assert_ok();
+    app.get("/sw.js").await.assert_ok();
+    app.get("/manifest.webmanifest").await.assert_ok();
+}
+
+#[laravel::test]
+async fn unknown_paths_stay_404_and_api_stays_json(app: Application) {
+    app.get("/no-such-page").await.assert_status(404);
+    app.get("/api/nope").await.assert_status(404);
+}

@@ -170,14 +170,19 @@ cannot set headers — serve over HTTPS and keep access logs private.
 
 ## Release download (Linux x86_64)
 
-Download `stranger-talk-v0.1.0-linux-x86_64.tar.gz` from the GitHub
-release, then:
+The UI is embedded in the binary: one file plus `run.sh` is the whole
+site. Download `stranger-talk-v0.1.1-linux-x86_64` and `run.sh` from
+the GitHub release into one folder, then:
 
 ```sh
-tar -xzf stranger-talk-v0.1.0-linux-x86_64.tar.gz
-cd stranger-talk
+mv stranger-talk-v0.1.1-linux-x86_64 stranger-talk
+chmod +x stranger-talk run.sh
 ./run.sh
 ```
+
+(The tarball asset carries the same binary, `run.sh`, and this README.
+Files in a `public/` + `resources/views/` bundle beside the binary, as
+in the hosted deployment, take precedence over the embedded copies.)
 
 Open <http://localhost:10000>. `run.sh` creates `.env` with production
 defaults and a generated `APP_KEY` on first run (never printed), then

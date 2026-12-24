@@ -10,9 +10,8 @@ HOST="${HOST:-0.0.0.0}"
 
 if [[ ! -x "./stranger-talk" ]]; then
     echo "error: ./stranger-talk binary not found beside run.sh" >&2
-    echo "Download the complete release tarball and extract it first:" >&2
-    echo "  tar -xzf stranger-talk-v0.1.0-linux-x86_64.tar.gz" >&2
-    echo "  cd stranger-talk && ./run.sh" >&2
+    echo "Download stranger-talk-v0.1.1-linux-x86_64 from the release," >&2
+    echo "rename it to stranger-talk, chmod +x it, then ./run.sh" >&2
     exit 1
 fi
 
