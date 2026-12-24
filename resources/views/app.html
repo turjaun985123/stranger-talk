@@ -2,9 +2,9 @@
 <html lang="en">
     <head>
         <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
         <meta name="description" content="StrangerTalk: anonymous text chat with a stranger. No login, no account, optional profile saved only in your browser. Adults 18+ only.">
-        <meta name="theme-color" content="#0a0c11">
+        <meta name="theme-color" content="#006a4e">
         <meta property="og:type" content="website">
         <meta property="og:site_name" content="StrangerTalk">
         <meta property="og:title" content="StrangerTalk — anonymous stranger chat">
@@ -19,11 +19,11 @@
         <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
         <link rel="manifest" href="/manifest.webmanifest">
         <script>
-            // Apply the saved theme/language before first paint (defaults: dark/en).
+            // Apply the saved theme/language before first paint (defaults: device theme, English).
             try {
                 var settings = JSON.parse(window.localStorage.getItem('strangertalk:settings:v1') || 'null');
-                document.documentElement.dataset.theme =
-                    settings && settings.theme === 'light' ? 'light' : 'dark';
+                var system = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+                document.documentElement.dataset.theme = (settings && settings.theme) || system;
                 document.documentElement.lang = settings && settings.language === 'bn' ? 'bn' : 'en';
             } catch (error) {
                 document.documentElement.dataset.theme = 'dark';
@@ -31,7 +31,7 @@
             }
         </script>
         <link rel="preconnect" href="https://fonts.bunny.net">
-        <link rel="stylesheet" href="https://fonts.bunny.net/css?family=instrument-sans:400,500,600|instrument-serif:400,400i">
+        <link rel="stylesheet" href="https://fonts.bunny.net/css?family=anek-bangla:400,500,700,800">
 
         {{ vite_react_refresh() }}
         {{ vite("resources/js/app.tsx", "resources/js/pages/" ~ page.component ~ ".tsx") }}
