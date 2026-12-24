@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import type { TranslateVars } from '../i18n';
 import {
@@ -37,6 +37,7 @@ export function Preferences({ initial, t, onSave, onClose }: Props) {
     const [ageText, setAgeText] = useState(initial.profile?.age?.toString() ?? '');
     const [show, setShow] = useState(initial.profile?.visibility === 'public');
     const [ageDisplay, setAgeDisplay] = useState(initial.profile?.ageDisplay ?? 'exact');
+    const ageModeRef = useRef<HTMLDivElement>(null);
 
     const min = parseAgeText(minText);
     const max = parseAgeText(maxText);
@@ -48,6 +49,20 @@ export function Preferences({ initial, t, onSave, onClose }: Props) {
               ? t('error.filterOrder')
               : null;
     const ageError = age.valid ? null : t('error.ageInvalid', { min: MIN_AGE, max: MAX_AGE });
+
+    // Turning "Show this to strangers" on adds the exact/range row below
+    // the toggle, past the visible end of the sheet; bring it into view
+    // so the sheet does not look blocked with the new row hidden.
+    const showAgeMode = show && age.age !== null;
+    const wasShowingAgeMode = useRef<boolean | null>(null);
+    useEffect(() => {
+        // Skip the first render: opening Preferences must stay at the top
+        // even for a returning public profile.
+        if (showAgeMode && wasShowingAgeMode.current === false) {
+            ageModeRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+        wasShowingAgeMode.current = showAgeMode;
+    }, [showAgeMode]);
 
     const addTag = (raw: string) => {
         const tag = normalizeInterest(raw);
@@ -244,17 +259,19 @@ export function Preferences({ initial, t, onSave, onClose }: Props) {
                     checked={show}
                     onChange={setShow}
                 />
-                {show && age.age !== null && (
-                    <Choices
-                        className="grid grid-cols-2 gap-2"
-                        label={t('profile.ageMode')}
-                        value={ageDisplay}
-                        onChange={setAgeDisplay}
-                        options={[
-                            { value: 'exact', label: t('ageMode.exact') },
-                            { value: 'range', label: t('ageMode.range') },
-                        ]}
-                    />
+                {showAgeMode && (
+                    <div ref={ageModeRef}>
+                        <Choices
+                            className="grid grid-cols-2 gap-2"
+                            label={t('profile.ageMode')}
+                            value={ageDisplay}
+                            onChange={setAgeDisplay}
+                            options={[
+                                { value: 'exact', label: t('ageMode.exact') },
+                                { value: 'range', label: t('ageMode.range') },
+                            ]}
+                        />
+                    </div>
                 )}
             </section>
         </Sheet>

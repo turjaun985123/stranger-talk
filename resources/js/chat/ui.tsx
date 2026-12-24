@@ -92,18 +92,16 @@ export function Sheet({ open, title, closeLabel, onClose, footer, children }: Sh
                 if (event.target === event.currentTarget) onClose();
             }}
         >
-            <div className="flex max-h-[min(88dvh,46rem)] flex-col">
-                <div className="flex items-center justify-between gap-3 px-5 pt-4 pb-2">
-                    <h2 className="text-xl font-bold">{title}</h2>
-                    <button type="button" onClick={onClose} aria-label={closeLabel} className="icon-btn">
-                        <Icon name="close" />
-                    </button>
-                </div>
-                <div className="sheet-scroll min-h-0 overflow-y-auto overscroll-contain px-5 pb-8 scroll-pb-8">
-                    {children}
-                </div>
-                {footer && <div className="border-t border-line px-5 pt-3 pb-safe">{footer}</div>}
+            <div className="flex shrink-0 items-center justify-between gap-3 px-5 pt-4 pb-2">
+                <h2 className="text-xl font-bold">{title}</h2>
+                <button type="button" onClick={onClose} aria-label={closeLabel} className="icon-btn">
+                    <Icon name="close" />
+                </button>
             </div>
+            <div className="sheet-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-8 scroll-pb-8">
+                {children}
+            </div>
+            {footer && <div className="shrink-0 border-t border-line px-5 pt-3 pb-safe">{footer}</div>}
         </dialog>
     );
 }
@@ -137,7 +135,7 @@ export function Choices<T extends string | null>({ label, value, options, onChan
 
 export function Toggle(props: { label: string; hint: string; checked: boolean; onChange: (checked: boolean) => void }) {
     return (
-        <label className="flex cursor-pointer items-center justify-between gap-4">
+        <label className="relative flex cursor-pointer items-center justify-between gap-4">
             <span>
                 <span className="block font-medium">{props.label}</span>
                 <span className="block text-sm text-muted">{props.hint}</span>
