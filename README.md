@@ -63,6 +63,12 @@ verification in this project. GitHub Actions CI is the only judge.
   and vanish on restart or disconnect. Reports are counted by reason
   category only, without chat content or profile data. The live
   online/waiting counts (totals and per mode) are bare aggregates.
+- **Repeat offenders are blocked for a while.** Reports from three
+  different browsers within an hour stop the reported browser from
+  starting new chats for 30 minutes. Each browser keeps a random id in
+  local storage; the server holds only a salted hash of it, in memory.
+  IP addresses are not used for blocking. A private window or clearing
+  site data gives a new id, so this deters rather than prevents.
 - Your partner sees shown gender/age as chips (exact age, an age range,
   or "Not shared") and only the interests you have **in common** — never
   your full tag list.
@@ -96,6 +102,9 @@ verification in this project. GitHub Actions CI is the only judge.
   so the fallback can take effect; after ~25 seconds it offers one-tap
   relax suggestions (widen age, anyone for gender) — filters are never
   changed automatically.
+- A chat survives a dropped connection for 20 seconds; the other side is
+  told the stranger is reconnecting.
+- A partner who already left can still be reported until your next search.
 - **Next stranger** and **Report** end the chat and block re-pairing with
   that partner for the rest of your browser session. End/disconnect also
   record the exclusion.

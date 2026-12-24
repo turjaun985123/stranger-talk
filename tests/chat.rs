@@ -3,6 +3,7 @@ use serde_json::json;
 
 fn join_body() -> serde_json::Value {
     json!({
+        "client_id": "test-browser-0000",
         "adult_confirmed": true,
         "mode": "world",
         "start_style": "filter",
@@ -186,4 +187,28 @@ async fn random_start_ignores_own_filters_at_the_api_boundary(app: Application) 
     let joined = app.post("/api/chat/sessions").json(partner).await;
     joined.assert_ok();
     assert_eq!(joined.json()["state"], "matched");
+}
+
+#[laravel::test]
+async fn a_browser_reported_by_three_others_is_blocked(app: Application) {
+    let body = |browser: &str| {
+        let mut body = join_body();
+        body["client_id"] = json!(browser);
+        body
+    };
+    let offender = "offender-browser-0";
+    for reporter in ["reporter-browser-1", "reporter-browser-2", "reporter-browser-3"] {
+        app.post("/api/chat/sessions").json(body(offender)).await.assert_ok();
+        let joined = app.post("/api/chat/sessions").json(body(reporter)).await;
+        let session_id = joined.json()["session_id"].as_str().unwrap().to_owned();
+        let token = joined.json()["token"].as_str().unwrap().to_owned();
+        app.post(format!("/api/chat/sessions/{session_id}/report"))
+            .json(json!({ "token": token, "reason": "harassment" }))
+            .await
+            .assert_ok();
+    }
+    app.post("/api/chat/sessions")
+        .json(body(offender))
+        .await
+        .assert_status(403);
 }

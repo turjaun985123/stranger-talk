@@ -1,9 +1,13 @@
 //! Ephemeral in-memory chat state. Nothing here is persisted: sessions,
 //! rooms, and messages live only for the life of the process, and a restart
 //! forgets every conversation. Reports are counted by category, never
-//! stored with content or profile data.
+//! stored with content or profile data. Each browser sends a random id,
+//! held only as a salted hash, to block repeat offenders and to count each
+//! visitor once.
 
+use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::BuildHasher;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -21,6 +25,18 @@ const TYPING_INTERVAL: Duration = Duration::from_millis(1500);
 /// abandoned: no longer matchable, and dropped from any room.
 const UNCONNECTED_GRACE: Duration = Duration::from_secs(30);
 const ICEBREAKER_COOLDOWN: Duration = Duration::from_secs(20);
+/// How long a chat waits for a dropped event stream to come back.
+pub const RECONNECT_GRACE: Duration = Duration::from_secs(20);
+/// This many reports from different browsers within the window blocks a browser.
+const BLOCK_THRESHOLD: usize = 3;
+const REPORT_WINDOW: Duration = Duration::from_secs(60 * 60);
+const BLOCK_DURATION: Duration = Duration::from_secs(30 * 60);
+/// How long a lobby visitor stays counted after their last check-in. Hidden
+/// tabs may only run timers once a minute.
+const PRESENCE_TTL: Duration = Duration::from_secs(70);
+
+/// A salted hash of a browser's random id.
+pub type ClientKey = u64;
 
 /// Curated icebreaker prompts: respectful, and none asks for personal
 /// information. Ids are `prompt-{position}` and must stay stable, so only
@@ -47,6 +63,7 @@ const ICEBREAKERS: &[&str] = &[
 #[derive(Debug)]
 pub enum ChatError {
     Unauthorized,
+    Blocked,
     Conflict(&'static str),
     TooManyRequests(&'static str),
     Validation(ValidationError),
@@ -56,6 +73,7 @@ impl ChatError {
     pub fn status(&self) -> u16 {
         match self {
             ChatError::Unauthorized => 401,
+            ChatError::Blocked => 403,
             ChatError::Conflict(_) => 409,
             ChatError::TooManyRequests(_) => 429,
             ChatError::Validation(_) => 422,
@@ -65,6 +83,7 @@ impl ChatError {
     pub fn message(&self) -> String {
         match self {
             ChatError::Unauthorized => "Unknown or expired chat session.".to_owned(),
+            ChatError::Blocked => "You were reported several times. Try again later.".to_owned(),
             ChatError::Conflict(message) | ChatError::TooManyRequests(message) => (*message).to_owned(),
             ChatError::Validation(error) => error.to_string(),
         }
@@ -121,6 +140,11 @@ struct Session {
     events: Option<mpsc::UnboundedSender<Value>>,
     /// Messages that arrived before the event stream opened.
     backlog: Vec<Value>,
+    client: Option<ClientKey>,
+    /// Set while a chat waits for this session's stream to return.
+    away_since: Option<Instant>,
+    /// The last partner's network, so they can still be reported after leaving.
+    reportable: Option<Option<ClientKey>>,
     message_times: VecDeque<Instant>,
     last_typing: Option<Instant>,
     last_icebreaker: Option<Instant>,
@@ -143,6 +167,15 @@ impl Session {
             let _ = events.send(event);
         }
     }
+
+    /// Like `send`, but holds the event while there is no stream.
+    fn deliver(&mut self, event: Value) {
+        if self.events.is_some() {
+            self.send(event);
+        } else if self.backlog.len() < MESSAGE_LIMIT {
+            self.backlog.push(event);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -153,10 +186,24 @@ struct Inner {
     // Counted for moderation visibility; only read back in tests for now.
     #[allow(dead_code)]
     report_counts: HashMap<ReportReason, u64>,
+    /// Visitors who checked in from the lobby: when, and which mode they picked.
+    present: HashMap<ClientKey, (Instant, Mode)>,
+    /// Recent reports against a browser: who reported it, and when.
+    reports: HashMap<ClientKey, Vec<(ClientKey, Instant)>>,
+    blocked: HashMap<ClientKey, Instant>,
+}
+
+impl Inner {
+    fn is_blocked(&self, client: Option<ClientKey>) -> bool {
+        client
+            .and_then(|client| self.blocked.get(&client))
+            .is_some_and(|until| Instant::now() < *until)
+    }
 }
 
 pub struct ChatStore {
     inner: Mutex<Inner>,
+    salt: RandomState,
 }
 
 impl Default for ChatStore {
@@ -169,13 +216,17 @@ impl ChatStore {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(Inner::default()),
+            salt: RandomState::new(),
         }
     }
 
     /// Create a session and immediately search for a partner.
-    pub fn join(&self, request: JoinRequest) -> Value {
+    pub fn join(&self, request: JoinRequest, client: Option<ClientKey>) -> Result<Value, ChatError> {
         let mut inner = self.lock();
         sweep(&mut inner);
+        if inner.is_blocked(client) {
+            return Err(ChatError::Blocked);
+        }
         inner.next_seq += 1;
         let joined_seq = inner.next_seq;
         let id = uuid::Uuid::new_v4().simple().to_string();
@@ -194,19 +245,34 @@ impl ChatStore {
                 connection_generation: 0,
                 events: None,
                 backlog: Vec::new(),
+                client,
+                away_since: None,
+                reportable: None,
                 message_times: VecDeque::new(),
                 last_typing: None,
                 last_icebreaker: None,
             },
         );
         let outcome = start_search(&mut inner, &id);
-        json!({
+        Ok(json!({
             "session_id": id,
             "token": token,
             "state": outcome.state,
             "partner": outcome.partner,
             "counts": counts_json(&inner),
-        })
+        }))
+    }
+
+    pub fn client_key(&self, browser_id: &str) -> ClientKey {
+        self.salt.hash_one(browser_id)
+    }
+
+    /// Record that a browser has the site open, and return fresh counts.
+    pub fn presence(&self, client: ClientKey, mode: Mode) -> Value {
+        let mut inner = self.lock();
+        inner.present.insert(client, (Instant::now(), mode));
+        sweep(&mut inner);
+        counts_json(&inner)
     }
 
     /// Search again from idle (after End / Report / partner left), with the
@@ -219,7 +285,13 @@ impl ChatStore {
         if session.state != State::Idle {
             return Err(ChatError::Conflict("Already searching or chatting."));
         }
-        session.request = Some(request);
+        let client = session.client;
+        if inner.is_blocked(client) {
+            return Err(ChatError::Blocked);
+        }
+        if let Some(session) = inner.sessions.get_mut(id) {
+            session.request = Some(request);
+        }
         let outcome = start_search(&mut inner, id);
         Ok(json!({
             "state": outcome.state,
@@ -275,7 +347,7 @@ impl ChatStore {
         Ok(json!({ "state": "idle" }))
     }
 
-    pub fn message(&self, id: &str, token: &str, body: String) -> Result<Value, ChatError> {
+    pub fn message(&self, id: &str, token: &str, body: String, message_id: Option<u64>) -> Result<Value, ChatError> {
         let mut inner = self.lock();
         let partner_id = {
             let session = authorize(&mut inner, id, token)?;
@@ -298,12 +370,21 @@ impl ChatStore {
             partner_id
         };
         if let Some(partner) = inner.sessions.get_mut(&partner_id) {
-            let event = json!({ "type": "message", "body": body });
-            if partner.events.is_some() {
-                partner.send(event);
-            } else if partner.backlog.len() < MESSAGE_LIMIT {
-                partner.backlog.push(event);
-            }
+            partner.deliver(json!({ "type": "message", "body": body, "id": message_id }));
+        }
+        Ok(json!({ "state": "matched" }))
+    }
+
+    /// Tell the partner their messages up to `message_id` were seen.
+    pub fn seen(&self, id: &str, token: &str, message_id: u64) -> Result<Value, ChatError> {
+        let mut inner = self.lock();
+        let session = authorize(&mut inner, id, token)?;
+        let State::Matched { partner_id } = &session.state else {
+            return Ok(json!({ "state": "idle" }));
+        };
+        let partner_id = partner_id.clone();
+        if let Some(partner) = inner.sessions.get_mut(&partner_id) {
+            partner.deliver(json!({ "type": "seen", "id": message_id }));
         }
         Ok(json!({ "state": "matched" }))
     }
@@ -373,7 +454,10 @@ impl ChatStore {
     pub fn next(&self, id: &str, token: &str) -> Result<Value, ChatError> {
         let mut inner = self.lock();
         sweep(&mut inner);
-        authorize(&mut inner, id, token)?;
+        let client = authorize(&mut inner, id, token)?.client;
+        if inner.is_blocked(client) {
+            return Err(ChatError::Blocked);
+        }
         end_room(&mut inner, id, "left");
         let outcome = start_search(&mut inner, id);
         Ok(json!({ "state": outcome.state, "partner": outcome.partner }))
@@ -381,21 +465,25 @@ impl ChatStore {
 
     /// End the chat, block re-pairing with this partner for the session, and
     /// count the report by category. No chat content or profile is stored.
+    /// A partner who already left can be reported until the next search.
     pub fn report(&self, id: &str, token: &str, reason: Option<ReportReason>) -> Result<Value, ChatError> {
         let mut inner = self.lock();
         authorize(&mut inner, id, token)?;
-        // Only a live chat can be reported, so the counts cannot be padded.
-        let chatting = matches!(
-            inner.sessions.get(id).map(|session| &session.state),
-            Some(State::Matched { .. })
-        );
-        if chatting {
+        end_room(&mut inner, id, "left");
+        // Each partner can be reported once, so the counts cannot be padded.
+        let target = inner.sessions.get_mut(id).and_then(|session| {
+            let reporter = session.client;
+            session.reportable.take().map(|reported| (reporter, reported))
+        });
+        if let Some((reporter, reported)) = target {
             inner.report_count += 1;
             if let Some(reason) = reason {
                 *inner.report_counts.entry(reason).or_insert(0) += 1;
             }
+            if let (Some(reporter), Some(reported)) = (reporter, reported) {
+                record_report(&mut inner, reporter, reported);
+            }
         }
-        end_room(&mut inner, id, "left");
         Ok(json!({ "state": "idle", "reported": true }))
     }
 
@@ -436,6 +524,22 @@ impl ChatStore {
                 let _ = sender.send(event);
             }
             session.events = Some(sender);
+            let returned = session.away_since.take().is_some();
+            if let State::Matched { partner_id } = session.state.clone() {
+                let partner_id = partner_id.as_str();
+                let own = session.events.clone();
+                if let Some(partner) = inner.sessions.get(partner_id) {
+                    if returned {
+                        partner.send(json!({ "type": "partner_back" }));
+                    }
+                    if partner.away_since.is_some()
+                        && let Some(own) = own
+                    {
+                        let _ = own.send(json!({ "type": "partner_away" }));
+                    }
+                }
+            }
+            let session = authorize(&mut inner, id, token)?;
             (session.connection_generation, session.state.clone())
         };
         let partner = match &state {
@@ -450,27 +554,44 @@ impl ChatStore {
         Ok((receiver, generation, state_event))
     }
 
-    /// The SSE stream for this session closed. A matched partner is told the
-    /// stranger left; the session itself is kept briefly so a reconnecting
-    /// tab keeps its exclusions.
-    pub fn disconnect(&self, id: &str, generation: u64) {
+    /// The SSE stream for this session closed. A search stops at once; a chat
+    /// is held open for `RECONNECT_GRACE`. Returns true in that case, and the
+    /// caller should then call `expire` once the grace has passed.
+    pub fn disconnect(&self, id: &str, generation: u64) -> bool {
         let mut inner = self.lock();
-        let current = inner
+        let Some(session) = inner
+            .sessions
+            .get_mut(id)
+            .filter(|session| session.connection_generation == generation)
+        else {
+            return false;
+        };
+        session.connected = false;
+        session.events = None;
+        session.last_seen = Instant::now();
+        if session.state == State::Searching {
+            session.state = State::Idle;
+            session.searching_since = None;
+        }
+        let State::Matched { partner_id } = session.state.clone() else {
+            return false;
+        };
+        session.away_since = Some(Instant::now());
+        if let Some(partner) = inner.sessions.get(&partner_id) {
+            partner.send(json!({ "type": "partner_away" }));
+        }
+        true
+    }
+
+    /// End the chat of a session whose stream never came back.
+    pub fn expire(&self, id: &str, generation: u64) {
+        let mut inner = self.lock();
+        let gone = inner
             .sessions
             .get(id)
-            .is_some_and(|session| session.connection_generation == generation);
-        if !current {
-            return;
-        }
-        end_room(&mut inner, id, "left");
-        if let Some(session) = inner.sessions.get_mut(id) {
-            session.connected = false;
-            session.events = None;
-            session.last_seen = Instant::now();
-            if session.state == State::Searching {
-                session.state = State::Idle;
-                session.searching_since = None;
-            }
+            .is_some_and(|session| session.connection_generation == generation && !session.connected);
+        if gone {
+            end_room(&mut inner, id, "disconnected");
         }
     }
 
@@ -507,33 +628,47 @@ fn state_name(state: &State) -> &'static str {
     }
 }
 
-/// `online` counts everyone connected, searching, or matched; `waiting`
-/// counts only those still searching. Totals plus per-mode aggregates —
-/// mode is the self-selected pool, never an inferred location.
+/// `online` counts each browser once: in the lobby, searching, or matched.
+/// `waiting` counts those still searching. Mode is the self-selected pool,
+/// never an inferred location.
 fn counts_json(inner: &Inner) -> Value {
-    fn tally<'a>(sessions: impl Iterator<Item = &'a Session>) -> (usize, usize) {
-        let mut online = 0;
-        let mut waiting = 0;
-        for session in sessions {
-            if session.connected || session.state != State::Idle {
-                online += 1;
-            }
-            if session.state == State::Searching {
-                waiting += 1;
-            }
+    // Keyed by browser, or by session id when there is no browser id.
+    let mut people: HashMap<(Option<ClientKey>, &str), (Mode, bool)> = inner
+        .present
+        .iter()
+        .map(|(client, (_, mode))| ((Some(*client), ""), (*mode, false)))
+        .collect();
+    for (id, session) in &inner.sessions {
+        if !session.connected && session.state == State::Idle {
+            continue;
         }
-        (online, waiting)
+        let Some(mode) = session.request.as_ref().map(|request| request.mode) else {
+            continue;
+        };
+        let key = match session.client {
+            Some(client) => (Some(client), ""),
+            None => (None, id.as_str()),
+        };
+        let person = people.entry(key).or_insert((mode, false));
+        // A search or chat says more about the mode than the lobby does.
+        if session.state != State::Idle {
+            person.0 = mode;
+        }
+        person.1 |= session.state == State::Searching;
     }
-    let (online, waiting) = tally(inner.sessions.values());
+    let tally = |only: Option<Mode>| {
+        let chosen = people
+            .values()
+            .filter(|(mode, _)| only.is_none_or(|wanted| *mode == wanted));
+        let online = chosen.clone().count();
+        let waiting = chosen.filter(|(_, waiting)| *waiting).count();
+        (online, waiting)
+    };
     let mode_counts = |mode: Mode| {
-        let (online, waiting) = tally(
-            inner
-                .sessions
-                .values()
-                .filter(|session| session.request.as_ref().is_some_and(|request| request.mode == mode)),
-        );
+        let (online, waiting) = tally(Some(mode));
         json!({ "online": online, "waiting": waiting })
     };
+    let (online, waiting) = tally(None);
     json!({
         "online": online,
         "waiting": waiting,
@@ -572,6 +707,7 @@ fn start_search(inner: &mut Inner, id: &str) -> SearchOutcome {
     if let Some(me) = inner.sessions.get_mut(id) {
         me.joined_seq = seq;
         me.state = State::Searching;
+        me.reportable = None;
         me.searching_since = Some(Instant::now());
     }
     match attempt_match(inner, id, Duration::ZERO) {
@@ -606,7 +742,7 @@ fn attempt_match(inner: &mut Inner, id: &str, waited: Duration) -> Option<Value>
         .sessions
         .iter()
         .filter(|(other_id, session)| other_id.as_str() != id && session.state == State::Searching)
-        .filter(|(_, session)| !is_abandoned(session, now))
+        .filter(|(_, session)| !is_abandoned(session, now) && !inner.is_blocked(session.client))
         .filter_map(|(other_id, session)| {
             session.request.clone().map(|request| Waiting {
                 id: other_id.clone(),
@@ -628,6 +764,7 @@ fn attempt_match(inner: &mut Inner, id: &str, waited: Duration) -> Option<Value>
             partner_id: id.to_owned(),
         };
         partner.searching_since = None;
+        partner.reportable = None;
         partner.last_icebreaker = None;
         partner.send(json!({
             "type": "matched",
@@ -649,8 +786,12 @@ fn end_room(inner: &mut Inner, id: &str, reason: &str) {
         Some(State::Matched { partner_id }) => partner_id.clone(),
         _ => return,
     };
+    let my_client = inner.sessions.get(id).and_then(|session| session.client);
+    let partner_client = inner.sessions.get(&partner_id).map(|session| session.client);
     if let Some(me) = inner.sessions.get_mut(id) {
         me.state = State::Idle;
+        me.away_since = None;
+        me.reportable = partner_client;
         me.backlog.clear();
         me.last_icebreaker = None;
         me.excluded.insert(partner_id.clone());
@@ -663,10 +804,35 @@ fn end_room(inner: &mut Inner, id: &str, reason: &str) {
         {
             partner.state = State::Idle;
         }
+        partner.away_since = None;
+        partner.reportable = Some(my_client);
         partner.backlog.clear();
         partner.last_icebreaker = None;
         partner.excluded.insert(id.to_owned());
         partner.send(json!({ "type": "partner_left", "reason": reason }));
+    }
+}
+
+fn record_report(inner: &mut Inner, reporter: ClientKey, reported: ClientKey) {
+    // Two tabs of one browser must not be able to block it.
+    if reporter == reported {
+        return;
+    }
+    let now = Instant::now();
+    let reports = inner.reports.entry(reported).or_default();
+    reports.retain(|(from, at)| *from != reporter && now.duration_since(*at) <= REPORT_WINDOW);
+    reports.push((reporter, now));
+    if reports.len() < BLOCK_THRESHOLD {
+        return;
+    }
+    inner.reports.remove(&reported);
+    inner.blocked.insert(reported, now + BLOCK_DURATION);
+    for session in inner.sessions.values_mut() {
+        if session.client == Some(reported) && session.state == State::Searching {
+            session.state = State::Idle;
+            session.searching_since = None;
+            session.send(json!({ "type": "blocked" }));
+        }
     }
 }
 
@@ -698,12 +864,26 @@ fn sweep(inner: &mut Inner) {
     let abandoned: Vec<String> = inner
         .sessions
         .iter()
-        .filter(|(_, session)| matches!(session.state, State::Matched { .. }) && is_abandoned(session, now))
+        .filter(|(_, session)| {
+            matches!(session.state, State::Matched { .. })
+                && match session.away_since {
+                    Some(since) => now.duration_since(since) > RECONNECT_GRACE,
+                    None => is_abandoned(session, now),
+                }
+        })
         .map(|(id, _)| id.clone())
         .collect();
     for id in abandoned {
-        end_room(inner, &id, "left");
+        end_room(inner, &id, "disconnected");
     }
+    inner
+        .present
+        .retain(|_, (seen, _)| now.duration_since(*seen) <= PRESENCE_TTL);
+    inner.blocked.retain(|_, until| now < *until);
+    inner.reports.retain(|_, reports| {
+        reports.retain(|(_, at)| now.duration_since(*at) <= REPORT_WINDOW);
+        !reports.is_empty()
+    });
     inner.sessions.retain(|_, session| {
         session.connected || session.state != State::Idle || now.duration_since(session.last_seen) <= SESSION_IDLE_TTL
     });
@@ -736,7 +916,7 @@ mod tests {
     }
 
     fn join_with(store: &ChatStore, request: JoinRequest) -> (String, String, Value) {
-        let outcome = store.join(request);
+        let outcome = store.join(request, None).unwrap();
         (
             outcome["session_id"].as_str().unwrap().to_owned(),
             outcome["token"].as_str().unwrap().to_owned(),
@@ -769,7 +949,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        store.join(shown);
+        store.join(shown, None).unwrap();
         let (_, _, second) = join(&store);
         assert_eq!(second["partner"]["gender"], "Female");
         assert!(second["partner"]["age"].is_null());
@@ -819,7 +999,9 @@ mod tests {
         let (b_id, b_token, _) = join(&store);
         let (mut a_events, _, _) = store.subscribe(&a_id, &a_token).unwrap();
         let (mut b_events, _, _) = store.subscribe(&b_id, &b_token).unwrap();
-        store.message(&a_id, &a_token, "hello stranger".to_owned()).unwrap();
+        store
+            .message(&a_id, &a_token, "hello stranger".to_owned(), None)
+            .unwrap();
         let event = b_events.try_recv().unwrap();
         assert_eq!(event["type"], "message");
         assert_eq!(event["body"], "hello stranger");
@@ -855,21 +1037,138 @@ mod tests {
         let store = ChatStore::new();
         let (a_id, a_token, _) = join(&store);
         let (b_id, b_token, _) = join(&store);
-        store.message(&a_id, &a_token, "early".to_owned()).unwrap();
+        store.message(&a_id, &a_token, "early".to_owned(), None).unwrap();
         let (mut b_events, _, _) = store.subscribe(&b_id, &b_token).unwrap();
         assert_eq!(b_events.try_recv().unwrap()["body"], "early");
     }
 
+    fn matched_pair(store: &ChatStore) -> ((String, String), (String, String)) {
+        let (a_id, a_token, _) = join(store);
+        let (b_id, b_token, _) = join(store);
+        ((a_id, a_token), (b_id, b_token))
+    }
+
     #[test]
-    fn disconnect_notifies_the_partner() {
+    fn a_dropped_stream_keeps_the_chat_until_it_returns() {
         let store = ChatStore::new();
-        let (a_id, a_token, _) = join(&store);
-        let (b_id, b_token, _) = join(&store);
+        let ((a_id, a_token), (b_id, b_token)) = matched_pair(&store);
+        let (_, a_generation, _) = store.subscribe(&a_id, &a_token).unwrap();
+        let (mut b_events, _, _) = store.subscribe(&b_id, &b_token).unwrap();
+        assert!(store.disconnect(&a_id, a_generation));
+        assert_eq!(b_events.try_recv().unwrap()["type"], "partner_away");
+        store
+            .message(&b_id, &b_token, "still there?".to_owned(), Some(7))
+            .unwrap();
+
+        let (mut a_events, _, state) = store.subscribe(&a_id, &a_token).unwrap();
+        assert_eq!(state["state"], "matched");
+        assert_eq!(a_events.try_recv().unwrap()["id"], 7);
+        assert_eq!(b_events.try_recv().unwrap()["type"], "partner_back");
+        // The old stream's timer must not end the resumed chat.
+        store.expire(&a_id, a_generation);
+        assert_eq!(store.poll(&b_id, &b_token).unwrap()["state"], "matched");
+    }
+
+    #[test]
+    fn a_stream_that_never_returns_ends_the_chat() {
+        let store = ChatStore::new();
+        let ((a_id, a_token), (b_id, b_token)) = matched_pair(&store);
         let (_, a_generation, _) = store.subscribe(&a_id, &a_token).unwrap();
         let (mut b_events, _, _) = store.subscribe(&b_id, &b_token).unwrap();
         store.disconnect(&a_id, a_generation);
+        store.expire(&a_id, a_generation);
+        assert_eq!(b_events.try_recv().unwrap()["type"], "partner_away");
         let event = b_events.try_recv().unwrap();
         assert_eq!(event["type"], "partner_left");
+        assert_eq!(event["reason"], "disconnected");
+    }
+
+    #[test]
+    fn seen_receipts_reach_the_sender() {
+        let store = ChatStore::new();
+        let ((a_id, a_token), (b_id, b_token)) = matched_pair(&store);
+        let (mut a_events, _, _) = store.subscribe(&a_id, &a_token).unwrap();
+        store.seen(&b_id, &b_token, 3).unwrap();
+        let event = a_events.try_recv().unwrap();
+        assert_eq!(event["type"], "seen");
+        assert_eq!(event["id"], 3);
+    }
+
+    /// One chat in which `reporter` reports a stranger from `reported`.
+    fn report_once(store: &ChatStore, reporter: &str, reported: &str) {
+        let offender = store.join(request(), Some(store.client_key(reported))).unwrap();
+        let (id, token) = {
+            let joined = store.join(request(), Some(store.client_key(reporter))).unwrap();
+            assert_eq!(joined["state"], "matched");
+            (
+                joined["session_id"].as_str().unwrap().to_owned(),
+                joined["token"].as_str().unwrap().to_owned(),
+            )
+        };
+        store.report(&id, &token, Some(ReportReason::Harassment)).unwrap();
+        store
+            .leave(
+                offender["session_id"].as_str().unwrap(),
+                offender["token"].as_str().unwrap(),
+            )
+            .unwrap();
+        store.leave(&id, &token).unwrap();
+    }
+
+    fn can_join(store: &ChatStore, network: &str) -> bool {
+        match store.join(request(), Some(store.client_key(network))) {
+            Ok(joined) => {
+                let id = joined["session_id"].as_str().unwrap();
+                store.leave(id, joined["token"].as_str().unwrap()).unwrap();
+                true
+            }
+            Err(error) => {
+                assert!(matches!(error, ChatError::Blocked));
+                false
+            }
+        }
+    }
+
+    #[test]
+    fn reports_from_three_browsers_block_for_a_while() {
+        let store = ChatStore::new();
+        report_once(&store, "one", "bad");
+        report_once(&store, "one", "bad");
+        report_once(&store, "two", "bad");
+        assert!(can_join(&store, "bad"), "one reporter counts once");
+        report_once(&store, "three", "bad");
+        assert!(!can_join(&store, "bad"));
+        assert!(can_join(&store, "one"));
+
+        store
+            .lock()
+            .blocked
+            .values_mut()
+            .for_each(|until| *until = Instant::now());
+        assert!(can_join(&store, "bad"));
+    }
+
+    #[test]
+    fn each_browser_is_counted_once_including_the_lobby() {
+        let store = ChatStore::new();
+        let one = store.client_key("one");
+        store.presence(one, Mode::World);
+        let counts = store.presence(store.client_key("two"), Mode::Bangladesh);
+        assert_eq!(counts["online"], 2);
+        store.join(request(), Some(one)).unwrap();
+        let counts = store.presence(one, Mode::World);
+        assert_eq!(counts["online"], 2);
+        assert_eq!(counts["waiting"], 1);
+    }
+
+    #[test]
+    fn a_partner_who_left_can_still_be_reported_once() {
+        let store = ChatStore::new();
+        let ((a_id, a_token), (b_id, b_token)) = matched_pair(&store);
+        store.leave(&b_id, &b_token).unwrap();
+        store.report(&a_id, &a_token, Some(ReportReason::Spam)).unwrap();
+        store.report(&a_id, &a_token, Some(ReportReason::Spam)).unwrap();
+        assert_eq!(store.report_count_for(ReportReason::Spam), 1);
     }
 
     #[test]

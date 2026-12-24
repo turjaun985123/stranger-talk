@@ -25,6 +25,11 @@ pub fn routes(route: &mut Router) {
     route
         .get("/chat/counts", chat::counts)
         .middleware(Throttle::per_minute(60).bucket("chat-counts"));
+    // Generous: many mobile users can share one address.
+    route
+        .post("/chat/presence", chat::presence)
+        .middleware(Throttle::per_minute(600).bucket("chat-presence"))
+        .middleware(LimitBody::bytes(1024));
     route
         .post("/chat/sessions/{id}/cancel", chat::cancel)
         .middleware(Throttle::per_minute(60).bucket("chat-actions"))
@@ -33,6 +38,10 @@ pub fn routes(route: &mut Router) {
         .post("/chat/sessions/{id}/messages", chat::message)
         .middleware(Throttle::per_minute(90).bucket("chat-messages"))
         .middleware(LimitBody::bytes(8192));
+    route
+        .post("/chat/sessions/{id}/seen", chat::seen)
+        .middleware(Throttle::per_minute(120).bucket("chat-seen"))
+        .middleware(LimitBody::bytes(1024));
     route
         .post("/chat/sessions/{id}/typing", chat::typing)
         .middleware(Throttle::per_minute(120).bucket("chat-typing"))

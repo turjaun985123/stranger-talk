@@ -25,6 +25,7 @@ import { Choices, Icon, Sheet, Toggle } from '../chat/ui';
 import { useStrangerChat } from '../chat/useStrangerChat';
 import { translate } from '../i18n';
 import type { TranslateVars } from '../i18n';
+import { useInstall } from '../install';
 
 const NOTICE_MS = 5000;
 
@@ -40,8 +41,10 @@ export default function Home({ appName }: Props) {
     const [sheet, setSheet] = useState<'prefs' | 'settings' | null>(null);
     const [confirmingClear, setConfirmingClear] = useState(false);
 
-    const chat = useStrangerChat(settings.language, settings.alerts);
+    const chat = useStrangerChat(settings.language, settings.alerts, settings.mode);
     const { phase, counts, error, notice, busyAction, searchElapsed, setNotice } = chat;
+
+    const install = useInstall();
 
     const t = useCallback(
         (key: string, vars?: TranslateVars) => translate(settings.language, key, vars),
@@ -162,7 +165,7 @@ export default function Home({ appName }: Props) {
 
     return (
         <>
-            <Head title={t('meta.title')} />
+            <Head title={chat.unread > 0 ? `(${chat.unread}) ${t('meta.title')}` : t('meta.title')} />
 
             {banner && (
                 <div className="pointer-events-none fixed inset-x-0 top-16 z-20 flex justify-center px-4">
@@ -373,6 +376,12 @@ export default function Home({ appName }: Props) {
                         checked={settings.alerts}
                         onChange={(alerts) => updateSettings({ alerts })}
                     />
+                    {install.prompt && (
+                        <button type="button" onClick={install.prompt} className="btn-quiet w-full">
+                            {t('settings.install')}
+                        </button>
+                    )}
+                    {install.ios && <p className="text-sm text-muted">{t('settings.installIos')}</p>}
                     <div className="border-t border-line pt-4">
                         <p className="mb-3 text-sm text-muted">{t('settings.clearAllHint')}</p>
                         <button

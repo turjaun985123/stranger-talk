@@ -56,6 +56,10 @@ export interface ChatMessage {
     from: 'me' | 'stranger' | 'system' | 'prompt';
     body: string;
     at: number;
+    /** Own messages only. */
+    status?: 'sending' | 'sent' | 'seen' | 'failed';
+    /** The partner's id for their message, echoed back as a seen receipt. */
+    remoteId?: number;
 }
 
 export interface Session {
@@ -97,7 +101,11 @@ export interface IcebreakerResponse {
 export type StreamEvent =
     | { type: 'state'; state: string; partner?: Partner | null; counts?: Counts | null }
     | { type: 'matched'; partner: Partner | null; counts?: Counts | null }
-    | { type: 'message'; body: string }
+    | { type: 'message'; body: string; id?: number | null }
+    | { type: 'seen'; id: number }
+    | { type: 'partner_away' }
+    | { type: 'partner_back' }
+    | { type: 'blocked' }
     | { type: 'typing' }
     | { type: 'icebreaker'; prompt_id: string; prompt: string }
     | { type: 'partner_left'; reason?: string }
@@ -396,6 +404,8 @@ export async function api<T>(path: string, body: Record<string, unknown>): Promi
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
             body: JSON.stringify(body),
+            // A stalled network should fail visibly rather than hang.
+            signal: AbortSignal.timeout?.(15000),
         });
     } catch {
         throw new ApiError({ key: 'error.network' });
@@ -406,6 +416,9 @@ export async function api<T>(path: string, body: Record<string, unknown>): Promi
         data = text ? (JSON.parse(text) as unknown) : null;
     } catch {
         data = null;
+    }
+    if (response.status === 403) {
+        throw new ApiError({ key: 'error.blocked' }, 403);
     }
     if (!response.ok) {
         // Server messages are shown exactly as returned, never translated.
@@ -509,4 +522,27 @@ export function buildJoinBody(mode: Mode, { profile, filters, interests }: Prefs
         age_min: filters.ageMin,
         age_max: filters.ageMax,
     };
+}
+
+const CLIENT_ID_KEY = 'strangertalk.client';
+let memoryClientId: string | null = null;
+
+/** A random id for this browser. Not cleared with the preferences, or a block would be too. */
+export function clientId(): string {
+    try {
+        const stored = window.localStorage.getItem(CLIENT_ID_KEY);
+        if (stored !== null && stored.length >= 16 && stored.length <= 64) return stored;
+    } catch {
+        /* storage blocked: fall back to an id for this tab */
+    }
+    // getRandomValues, unlike randomUUID, also works over plain HTTP.
+    memoryClientId ??= Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+        byte.toString(16).padStart(2, '0'),
+    ).join('');
+    try {
+        window.localStorage.setItem(CLIENT_ID_KEY, memoryClientId);
+    } catch {
+        /* kept in memory only */
+    }
+    return memoryClientId;
 }

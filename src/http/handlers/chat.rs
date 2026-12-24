@@ -12,11 +12,13 @@ use serde_json::Value;
 use crate::chat::matching::{
     Filters, Gender, JoinRequest, Mode, ShownProfile, StartStyle, ValidationError, validate_join, validate_message,
 };
-use crate::chat::store::{ChatError, ChatStore, ReportReason};
+use crate::chat::store::{ChatError, ChatStore, RECONNECT_GRACE, ReportReason};
 
 #[laravel::input]
 #[validate(anyone)]
 pub struct JoinInput {
+    #[validate(required, min_length(16), max_length(64))]
+    pub client_id: String,
     pub adult_confirmed: bool,
     #[validate(one_of(["world", "bangladesh"]))]
     pub mode: String,
@@ -38,6 +40,15 @@ pub struct JoinInput {
     pub age_min: u8,
     #[validate(min_value(18), max_value(99), gte(age_min))]
     pub age_max: u8,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct PresenceInput {
+    #[validate(required, min_length(16), max_length(64))]
+    pub client_id: String,
+    #[validate(one_of(["world", "bangladesh"]))]
+    pub mode: String,
 }
 
 #[laravel::input]
@@ -79,6 +90,14 @@ pub struct MessageInput {
     pub token: String,
     #[validate(required, min_length(1), max_length(1000))]
     pub body: String,
+    pub id: Option<u64>,
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct SeenInput {
+    pub token: String,
+    pub id: u64,
 }
 
 #[laravel::input]
@@ -154,6 +173,7 @@ fn respond(result: Result<Value, ChatError>) -> laravel::Result<Json<Value>> {
 }
 
 pub async fn join(store: Inject<ChatStore>, Valid(input): Valid<JoinInput>) -> laravel::Result<Json<Value>> {
+    let client = store.client_key(&input.client_id);
     let request = shown_profile(
         &input.shown_gender,
         input.shown_age,
@@ -175,7 +195,7 @@ pub async fn join(store: Inject<ChatStore>, Valid(input): Valid<JoinInput>) -> l
         )
     });
     match request {
-        Ok(request) => Ok(Json(store.join(request))),
+        Ok(request) => respond(store.join(request, Some(client))),
         Err(error) => respond(Err(error)),
     }
 }
@@ -223,6 +243,15 @@ pub async fn counts(store: Inject<ChatStore>) -> laravel::Result<Json<Value>> {
     Ok(Json(store.counts()))
 }
 
+pub async fn presence(store: Inject<ChatStore>, Valid(input): Valid<PresenceInput>) -> laravel::Result<Json<Value>> {
+    let mode = if input.mode == "bangladesh" {
+        Mode::Bangladesh
+    } else {
+        Mode::World
+    };
+    Ok(Json(store.presence(store.client_key(&input.client_id), mode)))
+}
+
 pub async fn cancel(
     store: Inject<ChatStore>,
     Params(id): Params<String>,
@@ -240,7 +269,15 @@ pub async fn message(
         Ok(body) => body,
         Err(error) => return respond(Err(ChatError::from(error))),
     };
-    respond(store.message(&id, &input.token, body))
+    respond(store.message(&id, &input.token, body, input.id))
+}
+
+pub async fn seen(
+    store: Inject<ChatStore>,
+    Params(id): Params<String>,
+    Valid(input): Valid<SeenInput>,
+) -> laravel::Result<Json<Value>> {
+    respond(store.seen(&id, &input.token, input.id))
 }
 
 pub async fn typing(
@@ -307,7 +344,19 @@ struct DisconnectGuard {
 
 impl Drop for DisconnectGuard {
     fn drop(&mut self) {
-        self.store.disconnect(&self.session_id, self.generation);
+        if !self.store.disconnect(&self.session_id, self.generation) {
+            return;
+        }
+        // Without a runtime (shutdown), the store's sweep ends the chat instead.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let store = Arc::clone(&self.store);
+            let session_id = std::mem::take(&mut self.session_id);
+            let generation = self.generation;
+            runtime.spawn(async move {
+                tokio::time::sleep(RECONNECT_GRACE).await;
+                store.expire(&session_id, generation);
+            });
+        }
     }
 }
 
