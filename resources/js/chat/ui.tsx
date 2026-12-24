@@ -64,14 +64,14 @@ export function Sheet({ open, title, closeLabel, onClose, footer, children }: Sh
                 if (event.target === event.currentTarget) onClose();
             }}
         >
-            <div className="flex max-h-[inherit] flex-col">
+            <div className="flex max-h-[min(88dvh,46rem)] flex-col">
                 <div className="flex items-center justify-between gap-3 px-5 pt-4 pb-2">
                     <h2 className="text-xl font-bold">{title}</h2>
                     <button type="button" onClick={onClose} aria-label={closeLabel} className="icon-btn">
                         <Icon name="close" />
                     </button>
                 </div>
-                <div className="min-h-0 overflow-y-auto overscroll-contain px-5 pb-5">{children}</div>
+                <div className="min-h-0 overflow-y-auto overscroll-contain px-5 pb-8 scroll-pb-8">{children}</div>
                 {footer && <div className="border-t border-line px-5 pt-3 pb-safe">{footer}</div>}
             </div>
         </dialog>

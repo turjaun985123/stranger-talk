@@ -1015,6 +1015,22 @@ mod tests {
     }
 
     #[test]
+    fn reports_outside_a_live_chat_are_not_counted() {
+        let store = ChatStore::new();
+        let (a_id, a_token, _) = join(&store);
+        // Still searching: there is no partner to report.
+        store.report(&a_id, &a_token, Some(ReportReason::Spam)).unwrap();
+        assert_eq!(store.report_count_for(ReportReason::Spam), 0);
+
+        let (b_id, b_token, _) = join(&store);
+        let _ = join(&store);
+        store.report(&b_id, &b_token, Some(ReportReason::Spam)).unwrap();
+        // The chat has ended, so reporting again cannot pad the count.
+        store.report(&b_id, &b_token, Some(ReportReason::Spam)).unwrap();
+        assert_eq!(store.report_count_for(ReportReason::Spam), 1);
+    }
+
+    #[test]
     fn bangladesh_and_world_pools_never_mix_and_counts_split_by_mode() {
         let store = ChatStore::new();
         let bd_request = validate_join(
