@@ -13,10 +13,13 @@ import {
     withQuote,
 } from './model';
 import type { ChatMessage, ReportReason } from './model';
+import { ChatTimer, RichText, isBigEmoji, saveTranscript, useLeaveWarning } from './extras';
 import { Icon, Sheet } from './ui';
 import type { StrangerChat } from './useStrangerChat';
 
 const ESC_WINDOW_MS = 2500;
+// Lasts until the page is closed; deliberately not stored.
+let largeTextChoice = false;
 
 interface Props {
     chat: StrangerChat;
@@ -35,6 +38,8 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
     const [escArmed, setEscArmed] = useState(false);
     const [replyTo, setReplyTo] = useState<string | null>(null);
 
+    const [largeText, setLargeText] = useState(largeTextChoice);
+    const [atBottom, setAtBottom] = useState(true);
     const scrollRef = useRef<HTMLDivElement>(null);
     const composerRef = useRef<HTMLTextAreaElement>(null);
     const findRef = useRef<HTMLButtonElement>(null);
@@ -49,6 +54,8 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
     const lastMessage = messages.at(-1);
     const lastSeenId = messages.findLast((message) => message.status === 'seen')?.id;
     const connection = reconnecting ? 'chat.reconnecting' : partnerAway ? 'chat.partnerAway' : null;
+
+    useLeaveWarning(phase === 'matched' && messages.some((message) => message.from === 'me'));
 
     // The system line marks a new partner: drop anything typed for the previous one.
     const conversationId = messages[0]?.id;
@@ -195,13 +202,39 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
                 </p>
             )}
 
+            {messages.length > 0 && (
+                <div className="flex items-center gap-3 border-b border-line px-4 py-1 text-xs text-muted">
+                    <ChatTimer key={conversationId} since={messages[0].at} running={matched} />
+                    <button
+                        type="button"
+                        aria-pressed={largeText}
+                        onClick={() => {
+                            largeTextChoice = !largeText;
+                            setLargeText(largeTextChoice);
+                        }}
+                        className="ms-auto px-2 py-1 font-bold aria-pressed:text-ink"
+                    >
+                        {t('tools.largeText')}
+                    </button>
+                    <button
+                        type="button"
+                        disabled={said.length === 0}
+                        onClick={() => saveTranscript(messages, t('tools.me'), t('chat.stranger'))}
+                        className="py-1 underline disabled:opacity-40"
+                    >
+                        {t('tools.save')}
+                    </button>
+                </div>
+            )}
+
             <div
                 ref={scrollRef}
                 onScroll={(event) => {
                     const el = event.currentTarget;
                     pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+                    setAtBottom(pinnedRef.current);
                 }}
-                className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-4 sm:px-5"
+                className={`min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-4 sm:px-5 ${largeText ? '[&_.bubble]:text-xl' : ''}`}
             >
                 <div role="log" aria-label={t('chat.matched')} className="flex min-h-full flex-col justify-end gap-2">
                     {messages.map((message) => (
@@ -221,6 +254,11 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
                             }
                             message={message}
                             seen={message.id === lastSeenId}
+                            onReact={
+                                matched && message.from === 'stranger'
+                                    ? (text) => void chat.send(withQuote(quoteLine(text), '❤️'))
+                                    : undefined
+                            }
                             onRetry={matched ? () => chat.retry(message) : undefined}
                             t={t}
                         />
@@ -250,6 +288,16 @@ export function ChatRoom({ chat, t, onFindNew }: Props) {
                     )}
                 </div>
             </div>
+
+            {!atBottom && (
+                <button
+                    type="button"
+                    onClick={() => scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight })}
+                    className="btn-quiet mx-auto mb-2"
+                >
+                    ↓ {t('tools.latest')}
+                </button>
+            )}
 
             {matched ? (
                 <footer className="border-t border-line px-2 pt-2 pb-safe sm:px-4">
@@ -443,10 +491,11 @@ interface MessageProps {
     quote: string | null;
     text: string;
     onReply?: (text: string) => void;
+    onReact?: (text: string) => void;
     t: Props['t'];
 }
 
-function Message({ message, seen, onRetry, quote, text, onReply, t }: MessageProps) {
+function Message({ message, seen, onRetry, quote, text, onReply, onReact, t }: MessageProps) {
     if (message.from === 'system') {
         // Stored as an i18n key so a language switch re-translates it.
         return <p className="px-6 py-1 text-center text-sm text-muted">{t(message.body)}</p>;
@@ -460,19 +509,40 @@ function Message({ message, seen, onRetry, quote, text, onReply, t }: MessagePro
         );
     }
     const mine = message.from === 'me';
+    const big = quote === null && isBigEmoji(text);
     return (
         <div className={`flex flex-col ${mine ? 'items-end' : 'items-start'}`}>
-            <p className={`bubble ${mine ? 'bubble-me' : 'bubble-them'}`}>
+            <p
+                className={`bubble ${mine ? 'bubble-me' : 'bubble-them'}`}
+                style={big ? { fontSize: '2.5rem', lineHeight: 1.2 } : undefined}
+            >
                 <span className="sr-only">{t(mine ? 'chat.youSaid' : 'chat.strangerSaid')}</span>
                 {quote !== null && (
                     <span className="mb-1 block border-s-2 border-current ps-2 text-sm opacity-75">{quote}</span>
                 )}
-                {text}
+                <RichText text={text} />
             </p>
+            {!mine && containsPersonalInfo(text) && (
+                <p className="max-w-xs px-1 text-xs text-danger">{t('tools.careful')}</p>
+            )}
             {onReply && (
-                <button type="button" onClick={() => onReply(text)} className="px-1 py-1 text-xs text-muted underline">
-                    {t('reply.button')}
-                </button>
+                <div className="flex gap-3 px-1 py-1 text-xs text-muted">
+                    <button type="button" onClick={() => onReply(text)} className="underline">
+                        {t('reply.button')}
+                    </button>
+                    {onReact && (
+                        <button type="button" onClick={() => onReact(text)} aria-label={t('emoji.heart')}>
+                            ❤️
+                        </button>
+                    )}
+                    <button
+                        type="button"
+                        onClick={() => void navigator.clipboard?.writeText(text).catch(() => undefined)}
+                        className="underline"
+                    >
+                        {t('tools.copy')}
+                    </button>
+                </div>
             )}
             {message.status === 'failed' ? (
                 <button type="button" onClick={onRetry} disabled={!onRetry} className="px-1 py-1 text-sm text-danger">
