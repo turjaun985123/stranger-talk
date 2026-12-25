@@ -97,7 +97,7 @@ service — `APP_URL=https://your-domain.example` — and redeploy.
 start, so the custom host passes trusted-host checks. Without it the
 app only answers its `*.onrender.com` host and the custom domain
 gets `400 Bad Request` (while `/up` still answers).
-Latest release: **v0.2.1** (deploy marker — bumped after every
+Latest release: **v0.2.2** (deploy marker — bumped after every
 release, see Releasing below).
 
 Note the free tier sleeps when idle and its filesystem is ephemeral:
