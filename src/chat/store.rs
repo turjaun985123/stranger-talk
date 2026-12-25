@@ -168,6 +168,9 @@ struct Session {
     message_times: VecDeque<Instant>,
     skip_times: VecDeque<Instant>,
     seen_up_to: u64,
+    /// Ids already delivered in this chat, so a retry is not shown twice.
+    delivered: VecDeque<u64>,
+    chat_started: Option<Instant>,
     last_prompt: Option<usize>,
     /// Hash and id of the last message, and how often it repeated in a row.
     last_message: Option<(u64, Option<u64>, u32)>,
@@ -230,6 +233,10 @@ struct Inner {
     matches_total: u64,
     messages_total: u64,
     waited_total: Duration,
+    chats_ended: u64,
+    chat_time: Duration,
+    quick_skips: u64,
+    peak_sessions: usize,
 }
 
 impl Inner {
@@ -278,6 +285,7 @@ impl ChatStore {
             return Err(ChatError::TooManyRequests("Too many open chats in this browser."));
         }
         inner.next_seq += 1;
+        inner.peak_sessions = inner.peak_sessions.max(inner.sessions.len() + 1);
         let joined_seq = inner.next_seq;
         let id = uuid::Uuid::new_v4().simple().to_string();
         let token = uuid::Uuid::new_v4().simple().to_string();
@@ -303,6 +311,8 @@ impl ChatStore {
                 message_times: VecDeque::new(),
                 skip_times: VecDeque::new(),
                 seen_up_to: 0,
+                delivered: VecDeque::new(),
+                chat_started: None,
                 last_prompt: None,
                 last_message: None,
                 last_typing: None,
@@ -400,6 +410,10 @@ impl ChatStore {
             .map(|(reason, total)| (format!("{reason:?}"), json!(total)))
             .collect();
         json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "peak_sessions": inner.peak_sessions,
+            "average_chat_seconds": inner.chat_time.as_secs_f64() / inner.chats_ended.max(1) as f64,
+            "chats_under_10_seconds": inner.quick_skips,
             "active_chats": count(|state| matches!(state, State::Matched { .. })) / 2,
             "waiting": count(|state| *state == State::Searching),
             "blocked_browsers": inner.blocked.len(),
@@ -444,6 +458,9 @@ impl ChatStore {
                 return Err(ChatError::Conflict("You are not in a chat."));
             };
             let partner_id = partner_id.clone();
+            if message_id.is_some_and(|id| session.delivered.contains(&id)) {
+                return Ok(json!({ "state": "matched" }));
+            }
             let now = Instant::now();
             while session
                 .message_times
@@ -477,6 +494,10 @@ impl ChatStore {
             }
             session.last_message = Some((hash, message_id, repeats));
             session.message_times.push_back(now);
+            session.delivered.extend(message_id);
+            if session.delivered.len() > 50 {
+                session.delivered.pop_front();
+            }
             partner_id
         };
         inner.messages_total += 1;
@@ -913,11 +934,18 @@ fn attempt_match(inner: &mut Inner, id: &str, waited: Duration) -> Option<Value>
         }));
     }
     if let Some(me) = inner.sessions.get_mut(id) {
-        me.state = State::Matched { partner_id };
+        me.state = State::Matched {
+            partner_id: partner_id.clone(),
+        };
         me.searching_since = None;
         me.last_icebreaker = None;
     }
     inner.matches_total += 1;
+    for side in [id, partner_id.as_str()] {
+        if let Some(session) = inner.sessions.get_mut(side) {
+            session.chat_started = Some(Instant::now());
+        }
+    }
     partner_for_me
 }
 
@@ -936,6 +964,14 @@ fn end_room(inner: &mut Inner, id: &str, reason: &str) {
         me.reportable = partner_client;
         me.backlog.clear();
         me.seen_up_to = 0;
+        me.last_message = None;
+        if let Some(started) = me.chat_started.take() {
+            let length = started.elapsed();
+            inner.chats_ended += 1;
+            inner.chat_time += length;
+            inner.quick_skips += u64::from(length < Duration::from_secs(10));
+        }
+        me.delivered.clear();
         me.last_icebreaker = None;
         me.recent.insert(partner_id.clone(), Instant::now());
         me.last_partner = Some(partner_id.clone());
@@ -952,6 +988,8 @@ fn end_room(inner: &mut Inner, id: &str, reason: &str) {
         partner.reportable = Some(my_client);
         partner.backlog.clear();
         partner.seen_up_to = 0;
+        partner.last_message = None;
+        partner.delivered.clear();
         partner.last_icebreaker = None;
         partner.recent.insert(id.to_owned(), Instant::now());
         partner.last_partner = Some(id.to_owned());
@@ -1261,6 +1299,21 @@ mod tests {
             }
         }
         assert!(inner.blocked[&bad] > Instant::now() + BLOCK_DURATION);
+    }
+
+    #[test]
+    fn retries_deliver_once_and_new_chats_start_clean() {
+        let store = ChatStore::new();
+        let ((id, token), _) = matched_pair(&store);
+        for _ in 0..5 {
+            assert!(store.message(&id, &token, "hi".into(), Some(1)).is_ok());
+        }
+        assert_eq!(store.stats()["messages_total"], 1);
+        assert!(store.message(&id, &token, "hi".into(), Some(2)).is_ok());
+        assert!(store.message(&id, &token, "hi".into(), Some(3)).is_ok());
+        assert!(store.next(&id, &token).is_ok());
+        let ((id, token), _) = matched_pair(&store);
+        assert!(store.message(&id, &token, "hi".into(), Some(4)).is_ok());
     }
 
     #[test]

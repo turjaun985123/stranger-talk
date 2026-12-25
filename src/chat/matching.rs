@@ -276,7 +276,8 @@ pub fn common_interests(a: &[String], b: &[String]) -> Vec<String> {
 pub fn validate_message(raw: &str) -> Result<String, ValidationError> {
     let cleaned = clean_message(raw);
     let trimmed = cleaned.trim();
-    if trimmed.is_empty() {
+    let invisible = |c: char| c.is_whitespace() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FEFF}');
+    if trimmed.chars().all(invisible) {
         return Err(ValidationError::MessageEmpty);
     }
     if trimmed.chars().count() > MAX_MESSAGE_CHARS {
@@ -292,6 +293,18 @@ fn clean_message(raw: &str) -> String {
         .chars()
         .map(|c| if c == '\t' { ' ' } else { c })
         .filter(|&c| c == '\n' || !(c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')))
+        .collect();
+    let mut marks = 0;
+    let safe: String = safe
+        .chars()
+        .filter(|c| {
+            marks = if matches!(c, '\u{0300}'..='\u{036F}') {
+                marks + 1
+            } else {
+                0
+            };
+            marks <= 3
+        })
         .collect();
     let mut lines: Vec<&str> = Vec::new();
     for line in safe.lines() {
@@ -973,6 +986,14 @@ mod tests {
 
     #[test]
     fn messages_are_cleaned() {
+        assert!(validate_message("\u{200B}\u{FEFF}").is_err());
+        assert_eq!(
+            validate_message(&format!("a{}", "\u{0301}".repeat(9)))
+                .unwrap()
+                .chars()
+                .count(),
+            4
+        );
         assert_eq!(validate_message("a\u{202E}b\u{7}\n\n\n\nc").unwrap(), "ab\n\nc");
         assert_eq!(validate_message(&"x\n".repeat(40)).unwrap().lines().count(), 20);
     }
