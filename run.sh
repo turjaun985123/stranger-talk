@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # StrangerTalk — one script is the whole install.
 #
-#   curl -LO https://github.com/turjaun985123/stranger-talk/releases/download/v0.2.1/run.sh
+#   curl -LO https://github.com/turjaun985123/stranger-talk/releases/download/v0.2.2/run.sh
 #   chmod +x run.sh
 #   ./run.sh
 #
@@ -16,7 +16,7 @@ cd "$(dirname "$0")"
 
 PORT="${PORT:-10000}"
 HOST="${HOST:-0.0.0.0}"
-VERSION="${VERSION:-v0.2.1}"
+VERSION="${VERSION:-v0.2.2}"
 REPO="turjaun985123/stranger-talk"
 ASSET="stranger-talk-${VERSION}-linux-x86_64"
 BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
